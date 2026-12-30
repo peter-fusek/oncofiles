@@ -35,6 +35,7 @@ KIND_PREVIEW = "admin_preview"
 _ANNOTATIONS = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}
 _ENTRY_KEYS = (
     "pages", "pages_not_assessed", "error_kinds", "candidates", "kept", "dropped", "seconds",
+    "bad_answers_masked", "dropped_quotes_masked",
 )  # fmt: skip
 
 

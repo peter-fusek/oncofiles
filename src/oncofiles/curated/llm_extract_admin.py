@@ -40,12 +40,15 @@ from oncofiles.curated.ocr_markers import strip_charts_pages
 # a month name or slashes is checked like its dotted form; an answer that is no
 # JSON is asked for once more; rule 7 and two worked examples (a decision that
 # also states when the leave began, a form saying "fit for work from").
-EXTRACTOR_VERSION = "llm-admin-v2"
+# v3: the second request says that the first answer was no JSON; masked shapes of
+# a failed answer and of a dropped quote are reported (never a word of the page).
+EXTRACTOR_VERSION = "llm-admin-v3"
 CALLER = "extract_admin"
 KIND = "events"
 DATE_FIELDS = admin_events.DATE_FIELDS
 FIELDS = ("kind", "action", *DATE_FIELDS, "issued_by", "evidence", "date_lines")
 MAX_DATE_LINES = 4
+MAX_MASKED = 5  # masked quotes per document in the report
 ANSWER_ATTEMPTS = 2  # an answer that is no JSON is asked for once more
 
 
@@ -175,6 +178,24 @@ SYSTEM_PROMPT = _build_prompt()
 MAX_SYSTEM_PROMPT_CHARS = 6_000
 
 
+JSON_NOTE = (
+    "\n\nYour last answer was not valid JSON. Answer with the JSON object only: every string "
+    'in double quotes, and a double quote inside a copied text written as \\".'
+)
+
+# words that stay readable in a masked text: the answer's own keys and codes
+_KNOWN_WORDS = frozenset(
+    w
+    for text in (KIND, *FIELDS, *admin_events.KINDS, *admin_events.ACTIONS, "null")
+    for w in re.findall(r"[a-z]+", text)
+)
+
+
+def masked(text: str | None) -> str:
+    """Digits as 9 and every word that is no key or code as a's (``lx.mask``)."""
+    return lx.mask(text or "", _KNOWN_WORDS)
+
+
 # ── answer → candidates → verified items ─────────────────────────────────
 
 
@@ -286,18 +307,21 @@ def extract_page(
     if not (text or "").strip():
         return res
     spent = 0.0
-    for _ in range(ANSWER_ATTEMPTS):  # sampling is not greedy: a second answer may be JSON
+    answer = None
+    for attempt in range(ANSWER_ATTEMPTS):  # sampling is not greedy: a second answer may be JSON
         res = PageResult(page_number=page_number)
         parts = xcall.call_page(
-            res, text=plain(text), system=SYSTEM_PROMPT,
+            res, text=plain(text), system=SYSTEM_PROMPT + (JSON_NOTE if attempt else ""),
             response_format=RESPONSE_FORMAT if config.LLM_CLINICAL_STRUCTURED_OUTPUT else None,
             parse_content=parse_answer, parse_reasoning=parse_reasoning_channel,
             cfg=cfg or xcall.settings(), chat=chat, label="admin extract", caller=CALLER,
+            shape=lambda raw, used: lx.answer_shape(raw, _KNOWN_WORDS, field_used=used),
         )  # fmt: skip
         spent += res.seconds
+        answer = res.answer if res.error_kind == "json_decode" else answer
         if res.error_kind != "json_decode":
             break
-    res.seconds = spent
+    res.seconds, res.answer = spent, answer  # the shape of the last answer that was no JSON
     for part in parts or []:
         for raw in part.parsed[KIND]:
             cand, why = normalize_item(raw)
@@ -326,6 +350,8 @@ def extract_document(
     not_assessed: list[int] = []
     candidates = 0
     seconds = 0.0
+    shapes: list[dict] = []
+    quotes: list[str] = []
     pages = strip_charts_pages(pages)
     for number, text in pages:
         if stop and stop():
@@ -334,6 +360,8 @@ def extract_document(
         res = extract_page(text, page_number=number, chat=chat, cfg=cfg)
         seconds += res.seconds
         dropped.update(res.dropped)
+        if res.answer:
+            shapes.append(res.answer)
         if not res.assessed:
             not_assessed.append(number)
             errors[res.error_kind or "other"] += 1
@@ -343,6 +371,8 @@ def extract_document(
             item, why = verify_item(cand, text, birth_dates)
             dropped.update(why)
             if item is None:
+                if why["item:evidence_not_on_page"]:
+                    quotes.append(masked(cand["evidence"]))
                 continue
             key = tuple(item[f] for f in ("kind", "action", *DATE_FIELDS))
             if key in items:  # the same event printed on two pages
@@ -353,6 +383,7 @@ def extract_document(
         "pages_not_assessed": not_assessed, "error_kinds": dict(sorted(errors.items())),
         "candidates": candidates, "kept": len(items), "dropped": dict(sorted(dropped.items())),
         "seconds": round(seconds, 1),
+        "bad_answers_masked": shapes, "dropped_quotes_masked": quotes[:MAX_MASKED],
     }  # fmt: skip
 
 

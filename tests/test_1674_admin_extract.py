@@ -26,7 +26,10 @@ ANSWERS = dict(lx.EXAMPLES)
 
 
 def model_chat(system, user, info=None, **kw):
-    assert system == lx.SYSTEM_PROMPT and kw.get("caller", lx.CALLER) == lx.CALLER
+    assert (
+        system.removesuffix(lx.JSON_NOTE) == lx.SYSTEM_PROMPT
+        and kw.get("caller", lx.CALLER) == lx.CALLER
+    )
     if info is not None:
         info["finish_reason"] = "stop"
     items = [it for page, a in lx.EXAMPLES if page in user for it in a[lx.KIND]]
@@ -160,16 +163,31 @@ def test_an_answer_that_is_no_json_is_asked_for_once_more(recovers):
     seen = []
 
     def chat(system, user, info=None, **kw):
-        seen.append(user)
+        seen.append(system)
         good = model_chat(system, user, info, **kw)
         return '{"events": [{"kind": ' if len(seen) == 1 or not recovers else good
 
     with local_only("test"):
         out = lx.extract_document([(1, FIT)], chat=chat)
-    assert len(seen) == lx.ANSWER_ATTEMPTS
+    assert seen == [lx.SYSTEM_PROMPT, lx.SYSTEM_PROMPT + lx.JSON_NOTE]
+    assert [a["masked"] for a in out["bad_answers_masked"]] == ['{"events": [{"kind": ']
     assert out["pages_not_assessed"] == ([] if recovers else [1])
     assert out["error_kinds"] == ({} if recovers else {"json_decode": 1})
     assert len(out["items"]) == int(recovers)
+
+
+def test_a_dropped_quote_is_reported_without_a_word_of_the_page():
+    raw = {**ANSWERS[EXTENDED][lx.KIND][0], "evidence": "PN trvá do 14.5.2031"}
+
+    def chat(system, user, info=None, **kw):
+        info["finish_reason"] = "stop"
+        return json.dumps({lx.KIND: [raw]}, ensure_ascii=False)
+
+    with local_only("test"):
+        out = lx.extract_document([(1, EXTENDED)], chat=chat)
+    assert out["items"] == [] and out["bad_answers_masked"] == []
+    (quote,) = out["dropped_quotes_masked"]
+    assert not set(quote) - set("a9. ")
 
 
 # ── the tool ─────────────────────────────────────────────────────────────
