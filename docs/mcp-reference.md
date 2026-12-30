@@ -1714,7 +1714,9 @@ stay. The item is marked withdrawn, nothing is erased.
 ```text
 Use this when the person asks you to save or remember health information they
 shared in this conversation: lab results, blood tests, vital signs, diagnoses,
-allergies, medications, vaccinations, procedures, visits. Not for general health
+allergies, medications, vaccinations, procedures, visits; also sick leave (Slovak PN),
+benefit decisions, disability assessments and insurance, one item per event with its
+action and dates. Not for general health
 questions, hypotheticals, or other people unless the person cares for them and names
 their record. One fact per item with the person's own words for it; saved items are
 marked as said in a conversation and not verified. Send a reading such as a blood
@@ -1744,12 +1746,14 @@ Use this when the person asks what their health record holds: conditions and
 allergies, current medications, the latest value of key lab codes (printed values
 first, values said in a conversation in their own column), recent and planned visits,
 conflicts between said and printed values, items waiting for confirmation and recent
-symptoms. Says when the record holds nothing of a kind. Read-only.
+symptoms, and what administrative events (sick leave, benefits) hold since when and until
+when, with the dates the record does not know. Says when the record holds nothing of a
+kind. Read-only.
 ```
 
 | Parameter | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `focus` | one of `all`, `labs`, `medications`, `conditions`, `visits` | no | `"all"` | Which part of the record to return. |
+| `focus` | one of `all`, `labs`, `medications`, `conditions`, `visits`, `admin` | no | `"all"` | Which part of the record to return. |
 | `since` | string or null | no | `null` | Only items on or after this date (YYYY-MM-DD). |
 | `detail` | one of `standard`, `brief`, `quotes` | no | `"standard"` | standard; brief (shorter); quotes (also the person's own words, for the record's owner). |
 | `record_ref` | string or null | no | `null` | The record (rec_…) when the account has more than one record, or the record is not the person's own. Take it from the `records` list a refusal returns, or from whoami / list_patients. |
@@ -2188,6 +2192,9 @@ interpretation and is not verified. Identical model-read rows from several
 documents are one item with ``sources``. A visit in ``upcoming`` or
 ``recent_visits`` with ``source: "calendar"`` comes from the caregiver's
 chosen Google calendar (title and ``location`` as typed, not verified).
+``administrative`` (caregiver only) says since when and until when a sick
+leave or another administrative event holds; ``missing`` names the dates the
+record does not know, so say so and never guess them.
 The broadest summary of a patient's records. Read-only.
 ```
 
@@ -2449,6 +2456,8 @@ time in ``at``, never verified); a cancelled calendar event is not shown.
 Values an AI assistant entered through a tool are never timeline rows: they
 are listed apart in ``entered_by_assistant`` (``rows``, newest first, at most
 50, ``omitted`` = how many more), each labelled ``method: assistant``.
+``administrative`` (caregiver only): sick leave and other administrative
+periods, listed apart.
 Read-only.
 ```
 

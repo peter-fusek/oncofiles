@@ -185,6 +185,12 @@ REGISTRY: tuple[TableRule, ...] = (
         "statements saved from AI chats (text decrypted)",
         decoder="chat_statement",
     ),
+    _direct(
+        "admin_events",
+        True,
+        "sick leave and other administrative events (text decrypted)",
+        decoder="admin_event",
+    ),
     _direct("reports", True, "diagnostic reports"),
     _direct("specimens", True, "specimens"),
     _direct("conditions", True, "diagnoses, allergies"),
@@ -406,6 +412,12 @@ def _chat_statement_decoder(row: dict, patient_id: str) -> dict:
     return chat_store.export_row(row, patient_id)
 
 
+def _admin_event_decoder(row: dict, patient_id: str) -> dict:
+    from oncofiles import admin_events
+
+    return admin_events.export_row(row, patient_id)
+
+
 def _artifact_decoder(row: dict, patient_id: str) -> dict:
     from oncofiles import artifacts
 
@@ -417,6 +429,7 @@ _DECODERS = {
     "chat": (("conversation_id", "row_uuid", "body_enc"), _chat_decoder),
     "chat_trace": (("trace_uuid", "trace_enc"), _chat_trace_decoder),
     "artifact": (("row_uuid", "source_enc"), _artifact_decoder),
+    "admin_event": (("row_uuid", "text_enc"), _admin_event_decoder),
     "chat_statement": (("row_uuid", "text_enc"), _chat_statement_decoder),
     "dtc_genetics": (("row_uuid", "payload_enc"), _dtc_genetics_decoder),
 }

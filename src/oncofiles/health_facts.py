@@ -76,7 +76,7 @@ MAX_ITEMS = 20
 MAX_RETRACT_PER_CALL = 20
 MAX_RETRACT_PER_DAY = 100
 
-FOCUS = ("all", "labs", "medications", "conditions", "visits")
+FOCUS = ("all", "labs", "medications", "conditions", "visits", "admin")
 DETAIL = ("standard", "brief", "quotes")
 CHARS_PER_TOKEN = 4
 SUMMARY_TOKENS = 2500
@@ -90,7 +90,8 @@ FEATURE_NOT_ENABLED_FOR_ACCOUNT = "feature_not_enabled_for_account"
 INSTRUCTIONS = (
     "HEALTH FACTS: health_facts_save keeps health information the person asks to save "
     "from this conversation (lab values, vital signs, diagnoses, allergies, medications, "
-    "vaccinations, procedures, visits), one fact per item with the person's own words for "
+    "vaccinations, procedures, visits, and administrative events such as a sick leave or a "
+    "benefit decision), one fact per item with the person's own words for "
     "it; health_facts_preview shows what a save would keep without storing anything; "
     "health_record_summary returns what the record holds; health_facts_retract withdraws "
     "an item saved by mistake. Saved items are marked as said in a conversation and not "

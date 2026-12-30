@@ -25,7 +25,7 @@ from typing import Annotated, Any, Literal
 from fastmcp import Context
 from pydantic import BaseModel, ConfigDict, Field
 
-from oncofiles import chat_split, chat_store, chat_tidy
+from oncofiles import admin_events, chat_split, chat_store, chat_tidy
 from oncofiles import health_facts as hf
 from oncofiles.chat import clock
 from oncofiles.chat_store import ChatStoreError, TidyItem
@@ -36,6 +36,7 @@ logger = logging.getLogger(__name__)
 KindName = Literal[
     "lab_result", "vital_sign", "biomarker", "diagnosis", "medication", "allergy",
     "symptom", "procedure", "vaccination", "visit",
+    "sick_leave", "benefit_decision", "disability_assessment", "insurance", "admin_other",
 ]  # fmt: skip
 About = Literal["self", "cared_for", "child"]
 RetractReason = Literal["wrong", "duplicate", "not_mine", "outdated"]
@@ -90,6 +91,27 @@ class HealthFactItem(BaseModel):
     dose_as_said: str | None = Field(default=None, description="A medication dose as said.")
     status: str | None = Field(
         default=None, description="A short status as said (e.g. 'stopped'), lowercase."
+    )
+    # administrative kinds only (#1674)
+    action: Literal["started", "extended", "ended", "decided"] | None = Field(
+        default=None,
+        description="Only for sick_leave, benefit_decision, disability_assessment, insurance "
+        "and admin_other (required there): what happened. when_* is the day it happened.",
+    )
+    valid_from: str | None = Field(
+        default=None,
+        description="Administrative kinds: first day of validity (YYYY-MM-DD). Leave it "
+        "empty when the person did not say it.",
+    )
+    valid_until: str | None = Field(
+        default=None,
+        description="Administrative kinds: last day of validity (YYYY-MM-DD), or empty.",
+    )
+    issued_by: str | None = Field(
+        default=None, description="Administrative kinds: the doctor or office, as said."
+    )
+    document_form: Literal["paper", "electronic"] | None = Field(
+        default=None, description="Administrative kinds: how it was issued, when said."
     )
 
 
@@ -479,6 +501,71 @@ def _count_channels(receipts: list[dict], client_kind: str) -> None:
         pass
 
 
+async def _admin_receipts(
+    db, resolved, raw: list, *, grant: str | None, client_kind: str, agent: str, dry_run: bool
+) -> tuple[list[dict], list[int]]:
+    """Receipts of the administrative items (#1674) and the positions of the
+    others. Each item stands alone: a refused one stops no other."""
+    positions = [i for i, item in enumerate(raw) if not admin_events.is_admin_item(item)]
+    receipts: list[dict] = []
+    if len(positions) == len(raw):
+        return receipts, positions
+    pid = resolved.patient_id
+    ctx = await _tidy_context(db, pid)
+    for i, item in enumerate(raw):
+        if not admin_events.is_admin_item(item):
+            continue
+        t = admin_events.tidy(item, ctx)
+        ext = item.get("external_id")
+        out: dict[str, Any] = {
+            "index": i, "kind": item["kind"],
+            "external_id": hf.clean_text(ext, 64) if isinstance(ext, str) else None,
+        }  # fmt: skip
+        receipts.append(out)
+        if t.value is None:
+            out.update(outcome=t.outcome, reason=t.reason)
+            if t.field:
+                out["field"] = t.field
+            if t.outcome == chat_tidy.OUTCOME_NEEDS_INFO:
+                out["needs_info"] = t.reason
+            if hint := hf.item_hint(t.reason, t.field):
+                out["hint"] = hint
+            continue
+        result, row = await admin_events.save(
+            db, patient_id=pid, value=t.value, grant_key_hash=grant, client_kind=client_kind,
+            created_by=agent, dry_run=dry_run,
+        )  # fmt: skip
+        if result in ("external_id_reused", "daily_limit"):
+            out.update(outcome=chat_tidy.OUTCOME_INVALID, reason=result)
+            continue
+        out["outcome"] = result
+        out.update({k: t.value[k] for k in ("action", *admin_events.DATE_FIELDS)})
+        out["date_sources"] = t.value["date_sources"]
+        out["verification_label"] = _label(resolved.lang)
+        if row is not None:
+            out["statement_id"] = row["event_uuid"]
+            out["source_ref"] = _chat_source_ref(row["event_uuid"])
+    if not dry_run:
+        # what the record knows now, so a missing date is asked in this conversation
+        state = {
+            e: p for p in await admin_events.current(db, pid, _today()) for e in p["event_ids"]
+        }
+        for r in receipts:
+            if (p := state.get(r.get("statement_id"))) is None:
+                continue
+            r["now"] = {k: p[k] for k in ("state", "valid_from", "valid_until")}
+            if p["missing"]:
+                r["missing"], r["hint"] = p["missing"], admin_events.MISSING_HINT
+    return receipts, positions
+
+
+def _merge(admin: list[dict], rest: list[dict], positions: list[int]) -> list[dict]:
+    """All receipts in the order of the items sent."""
+    for r in rest:
+        r["index"] = positions[r["index"]]
+    return sorted([*admin, *rest], key=lambda r: r["index"])
+
+
 # ── preview ────────────────────────────────────────────────────────────────
 
 
@@ -504,18 +591,22 @@ async def health_facts_preview(
     if bad := _check_items(raw):
         return bad
     db = _get_db(ctx)
-    tidied, learned = await _tidy(
-        raw, await _tidy_context(db, resolved.patient_id), resolved.patient_id
-    )
-    receipts = [_base_receipt(i, t, resolved.lang) for i, t in enumerate(tidied)]
-    store_items = [(i, _store_item(t)) for i, t in enumerate(tidied)]
-    store_items = [(i, s) for i, s in store_items if s is not None]
     grant = None
     if resolved.owner:
         try:
             grant = hf.grant_key_hash(resolved.auth_method)
         except ChatStoreError:
             grant = None
+    admin, positions = await _admin_receipts(
+        db, resolved, raw, grant=grant, client_kind="other", agent="", dry_run=True
+    )
+    raw = [raw[i] for i in positions]
+    tidied, learned = await _tidy(
+        raw, await _tidy_context(db, resolved.patient_id), resolved.patient_id
+    )
+    receipts = [_base_receipt(i, t, resolved.lang) for i, t in enumerate(tidied)]
+    store_items = [(i, _store_item(t)) for i, t in enumerate(tidied)]
+    store_items = [(i, s) for i, s in store_items if s is not None]
     if store_items:
         try:
             out = await _in_chunks(
@@ -544,6 +635,7 @@ async def health_facts_preview(
                 r["printed_source"] = await _printed_source(
                     db, resolved.patient_id, res.get("document_record_id")
                 )
+    receipts = _merge(admin, receipts, positions)
     for r in receipts:
         r["would_save"] = r.get("outcome") == "would_store"
     data = {"items": receipts, "link_template": hf.link_template()}
@@ -563,7 +655,9 @@ async def health_facts_save(
 ) -> str:
     """Use this when the person asks you to save or remember health information they
     shared in this conversation: lab results, blood tests, vital signs, diagnoses,
-    allergies, medications, vaccinations, procedures, visits. Not for general health
+    allergies, medications, vaccinations, procedures, visits; also sick leave (Slovak PN),
+    benefit decisions, disability assessments and insurance, one item per event with its
+    action and dates. Not for general health
     questions, hypotheticals, or other people unless the person cares for them and names
     their record. One fact per item with the person's own words for it; saved items are
     marked as said in a conversation and not verified. Send a reading such as a blood
@@ -593,13 +687,16 @@ async def health_facts_save(
         return _error(exc.code)
     if not grant:
         return _error("write_not_allowed")
+    client_kind = po.caller_client_kind(_transport(ctx)) or "other"
+    everything = raw
+    positions = [i for i, item in enumerate(raw) if not admin_events.is_admin_item(item)]
+    raw = [raw[i] for i in positions]
     tidied, learned = await _tidy(
         raw, await _tidy_context(db, resolved.patient_id), resolved.patient_id
     )
     receipts = [_base_receipt(i, t, resolved.lang) for i, t in enumerate(tidied)]
     store_items = [(i, _store_item(t)) for i, t in enumerate(tidied)]
     store_items = [(i, s) for i, s in store_items if s is not None]
-    client_kind = po.caller_client_kind(_transport(ctx)) or "other"
     if store_items:
         try:
             out = await _in_chunks(
@@ -616,7 +713,7 @@ async def health_facts_save(
         except ChatStoreError as exc:
             extra: dict[str, Any] = {}
             if exc.index is not None and exc.index < len(store_items):
-                extra["index"] = receipts[store_items[exc.index][0]]["index"]
+                extra["index"] = positions[receipts[store_items[exc.index][0]]["index"]]
             if exc.field:
                 extra["field"] = exc.field
             return _error(exc.code, **extra)
@@ -633,6 +730,12 @@ async def health_facts_save(
                 r["printed_source"] = await _printed_source(
                     db, resolved.patient_id, (stmt or {}).get("document_record_id")
                 )
+    # after the others: a call they refuse as a whole stores nothing at all
+    admin, _ = await _admin_receipts(
+        db, resolved, everything, grant=grant, client_kind=client_kind,
+        agent=_review_agent(), dry_run=False,
+    )  # fmt: skip
+    receipts = _merge(admin, receipts, positions)
     await _learn(db, tidied, learned)
     from oncofiles import usage
 
@@ -690,7 +793,7 @@ def _said_name(row: dict, pid: str) -> tuple[str | None, str | None]:
 async def health_record_summary(
     ctx: Context,
     focus: Annotated[
-        Literal["all", "labs", "medications", "conditions", "visits"],
+        Literal["all", "labs", "medications", "conditions", "visits", "admin"],
         Field(description="Which part of the record to return."),
     ] = "all",
     since: Annotated[
@@ -709,7 +812,9 @@ async def health_record_summary(
     allergies, current medications, the latest value of key lab codes (printed values
     first, values said in a conversation in their own column), recent and planned visits,
     conflicts between said and printed values, items waiting for confirmation and recent
-    symptoms. Says when the record holds nothing of a kind. Read-only."""
+    symptoms, and what administrative events (sick leave, benefits) hold since when and until
+    when, with the dates the record does not know. Says when the record holds nothing of a
+    kind. Read-only."""
     if refusal := hf.call_refusal():
         return _error(refusal)
     resolved, err = await _resolve(
@@ -833,6 +938,16 @@ async def health_record_summary(
         for s in statements:
             if s["kind"] == "visit" and _since_ok(s.get("effective_date"), since):
                 _add(sec, [s.get("effective_date"), said(s), "said", "said", None])
+    if want("admin") and resolved.owner:
+        sec = sections["administrative"] = _section(
+            ["kind", "state", "valid_from", "valid_until", "missing", "issued_by", "source",
+             "verification", "document_id", "event_id"]
+        )  # fmt: skip
+        for p in await admin_events.current(db, pid, _today()):
+            if _since_ok(p["valid_until"] or p["last_event_date"] or p["valid_from"], since):
+                _add(sec, [p["kind"], p["state"], p["valid_from"], p["valid_until"], p["missing"],
+                           p["issued_by"], p["source"], p["verification"],
+                           p["source_document_id"], p["event_ids"][-1]])  # fmt: skip
     if focus == "all":
         sec = sections["conflicts"] = _section(
             ["code", "said_value", "said_date", "statement_id", "document_id", "page"]
@@ -932,6 +1047,7 @@ async def health_facts_retract(
 
     actor = _review_agent()
     targets: list[tuple[str, str, str | None]] = [("statement_id", s, s) for s in sids]
+    grant = None
     if eids:
         try:
             grant = hf.grant_key_hash(resolved.auth_method)
@@ -974,6 +1090,17 @@ async def health_facts_retract(
         )
         if stmt is None:
             out["result"] = "not_found"
+            event = uuid_
+            if event is None and grant:
+                saved = await db.admin_event_by_external(
+                    patient_id=pid, grant_key_hash=grant, external_id=given
+                )
+                event = saved["event_uuid"] if saved else None
+            if event:  # an administrative event (#1674)
+                out["result"] = await admin_events.retract(
+                    db, patient_id=pid, event_uuid=event, reason=reason
+                )
+                out["statement_id"] = event
         elif not str(stmt.get("created_by") or "").startswith("assistant:"):
             out["result"] = "not_retractable"  # entered by a person, never over MCP
         else:

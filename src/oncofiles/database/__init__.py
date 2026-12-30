@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from ._access_log import DashboardAccessLogMixin
 from ._account_prefs import AccountPrefsMixin
+from ._admin_events import AdminEventsMixin
 from ._adoption import AdoptionMixin
 from ._analytics import AnalyticsMixin
 from ._artifacts import ArtifactsMixin
@@ -65,6 +66,7 @@ class Database(
     FactVerificationMixin,
     DeviceFactsMixin,
     ChatStatementsMixin,
+    AdminEventsMixin,
     DeviceSourcesMixin,
     WithingsMixin,
     DtcGeneticsMixin,
