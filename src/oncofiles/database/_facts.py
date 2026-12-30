@@ -132,11 +132,25 @@ def _extractor_days(row: dict) -> set[str]:
     return days
 
 
+def _pair_index(row: dict) -> int | None:
+    try:
+        meta = json.loads(row.get("metadata_json") or "{}")
+    except ValueError:
+        return None
+    return meta.get("pair_index") if isinstance(meta, dict) else None
+
+
 def _newest_of_pairs(rows: list[dict]) -> list[dict]:
     """Without the older value of a printed pair ("7,3 .. 6,1" under one
-    period, ``metadata.pair_index`` 1): both share the period's end day, and
-    only the second is the newest."""
-    return [r for r in rows if '"pair_index": 1' not in (r.get("metadata_json") or "")]
+    period, ``metadata.pair_index`` 1) when its newer one (2) of the same code
+    and document is among ``rows``: both share the period's end day. An older
+    value whose partner is not there (unverified, retracted) stays."""
+
+    def key(r: dict) -> tuple:
+        return r.get("code"), r.get("source_document_id")
+
+    newer = {key(r) for r in rows if _pair_index(r) == 2}
+    return [r for r in rows if _pair_index(r) != 1 or key(r) not in newer]
 
 
 class FactsMixin:

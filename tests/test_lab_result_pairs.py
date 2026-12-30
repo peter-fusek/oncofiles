@@ -126,9 +126,45 @@ async def test_both_values_are_stored_and_read_in_order(db, vocab):
     assert [(p["value"], p["pair_index"]) for p in points] == [(7.3, 1), (6.1, 2)]
     assert out["series"]["CEA"]["stats"]["last"]["value"] == 6.1
     assert out["series"]["CEA"]["latest_any"]["value"] == 6.1
+    out = json.loads(await clinical_facts.fact_series(_Ctx(db), ["NA"]))
+    points = out["series"]["NA"]["values"]
+    assert [(p["value"], p["pair_index"]) for p in points] == [(141.0, 1), (141.0, 2)]
     for rows in (await db.latest_any_rows(patient_id=PRIMARY_TEST_UUID),
                  await db.latest_fact_rows(patient_id=PRIMARY_TEST_UUID)):  # fmt: skip
         assert [(r["code"], r["value_num"]) for r in rows] == [("NA", 141.0), ("CEA", 6.1)]
+
+
+async def test_an_older_value_stays_when_its_newer_one_is_not_there(db, vocab):
+    from tests.test_1353_exercise_extract import _doc
+
+    await _doc(db, 9302, PRIMARY_TEST_UUID, PAGE, category="report")
+    facts = extract(vocab, [item("CEA S", "7,3", CEA_PAIR), item("CEA S", "6,1", CEA_PAIR),
+                            item("NA v sére", "141", NA_PAIR)])  # fmt: skip
+    await lab_store.store_document(
+        db, patient_id=PRIMARY_TEST_UUID, document_id=9302, facts=facts,
+        birth_dates={"2027-01-02"},
+    )  # fmt: skip
+
+    async def newest(reader):
+        rows = await reader(patient_id=PRIMARY_TEST_UUID)
+        return {r["code"]: r["value_num"] for r in rows}, len(rows)
+
+    async def change(sql):
+        await db.db.execute(
+            f"UPDATE clinical_records SET {sql} WHERE source_document_id = 9302 "
+            "AND code = 'CEA' AND value_num = 6.1"
+        )
+        await db.db.commit()
+
+    # equal numbers are one newest value, not none and not two
+    for reader in (db.latest_fact_rows, db.latest_any_rows):
+        assert await newest(reader) == ({"CEA": 6.1, "NA": 141.0}, 2)
+    await change("verification = 'unverified'")
+    assert await newest(db.latest_fact_rows) == ({"CEA": 7.3, "NA": 141.0}, 2)
+    assert await newest(db.latest_any_rows) == ({"CEA": 6.1, "NA": 141.0}, 2)
+    await change("deleted_at = '2031-03-26'")
+    for reader in (db.latest_fact_rows, db.latest_any_rows):
+        assert await newest(reader) == ({"CEA": 7.3, "NA": 141.0}, 2)
 
 
 async def test_a_pair_line_keeps_the_block_date(vocab):

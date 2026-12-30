@@ -552,7 +552,10 @@ def _dedupe(rows: list[dict]) -> tuple[list[dict], list[dict]]:
                              "at": other["effective_at"]},
                 })  # fmt: skip
                 continue
-        key = (r["code"], day_of(r), r["value_canonical"], r["value_text"])
+        # "141 .. 141" under one period is two results (``pair_index`` 1 and 2);
+        # the same pair printed in another document is still a duplicate
+        key = (r["code"], day_of(r), r["value_canonical"], r["value_text"],
+               _meta(r).get("pair_index"))  # fmt: skip
         if is_device(r.get("extracted_by")):
             # two weighings of one day with the same value are two measurements,
             # and a device value never hides (or is hidden by) a document value
