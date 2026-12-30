@@ -5683,11 +5683,15 @@ async def _lab_job(
                         rows, w.out["facts"], not_assessed_pages=w.out["pages_not_assessed"],
                         crosscheck_pages=cross,
                     )  # fmt: skip
+                    source = lab_store.SourceState(
+                        frozenset(births), _source_reason(smeta, d.get("category")),
+                        _source_reason_pages(smeta), d.get("category"), dict(w.pages),
+                    )  # fmt: skip
                     plan = await lab_store.plan_document(
-                        db, patient_id=pid, document_id=d["id"], facts=w.out["facts"]
+                        db, patient_id=pid, document_id=d["id"], facts=w.out["facts"], source=source
                     )
                     entry.update(result="previewed", would_store=plan["would_store"],
-                                 skipped=plan["skipped"])  # fmt: skip
+                                 skipped=plan["skipped"], rerun=plan["rerun"])  # fmt: skip
                     if write and w.out["pages_not_assessed"]:
                         entry.update(
                             result="skipped", error="a page was not assessed: nothing stored"
@@ -5697,7 +5701,7 @@ async def _lab_job(
                         try:
                             res = await lab_store.store_document(
                                 db, patient_id=pid, document_id=d["id"], facts=w.out["facts"],
-                                birth_dates=births, model=model,
+                                birth_dates=births, model=model, source=source,
                             )  # fmt: skip
                         except Exception as exc:  # re-running the document replaces it again
                             logger.exception("storing LLM lab facts of doc %s failed", d["id"])

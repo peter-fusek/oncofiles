@@ -78,7 +78,7 @@ logger = logging.getLogger(__name__)
 # said in words is turned into digits by the local MODEL ("value") with the
 # words copied verbatim ("value_as_said"); the verifier only checks that those
 # words are in the evidence. The printed-sheet request is byte-identical.
-EXTRACTOR_VERSION = "llm-extract-v17"
+EXTRACTOR_VERSION = "llm-extract-v18"
 
 # Density split of the lab extractor (#826); the constants live with the splitter.
 DENSITY = xcall.DensitySplit()
@@ -96,6 +96,10 @@ SPOKEN_DROP_PREFIX = "spoken:"
 # newer): rule 11 and a worked example, one item per value; order and
 # completeness are checked by ``verifier.mark_pairs``. The transcript request
 # is byte-identical.
+# v18: a dense page is checked for printed results of KNOWN tests the model left
+# out (``unread_results``) and asked once more for just those (``second_look``);
+# a result wrapped onto the next line is never cut between two chunks. Every
+# prompt is unchanged.
 
 DATE_ROLES = ("sample", "report", "other")
 _COMPARATORS = ("<=", ">=", "<", ">")
@@ -1051,6 +1055,102 @@ def extract_page(
     return res
 
 
+# ── second look: printed results the model left out (v18) ──────────────────
+
+SECOND_LOOK_MAX_CALLS = 2  # one call per dated block, never more per page
+_FIRST_NUMBER = re.compile(r"[<>]?\s*\d+(?:[.,]\d+)?")
+
+
+def _segments(text: str) -> list[tuple[int, str]]:
+    """``(line index, segment)`` of every ";"-separated piece of the page, with
+    a piece wrapped onto the next line joined. A line that is no
+    result (a heading, "krv EDTA", a date line) ends the piece before it."""
+    out: list[tuple[int, str]] = []
+    start, buf = 0, ""
+    for i, raw in enumerate(text.split("\n")):
+        line = raw.strip()
+        own = ";" not in line and not xcall.result_like(line)
+        # a wrapped value ("42,0", ".. 47,7") goes on; a heading or a date line ends
+        heading = own and (not any(c.isdigit() for c in line) or xcall.prints_date(line))
+        if heading or not buf:
+            if buf:
+                out.append((start, buf))
+            start, buf = i, "" if heading else line
+        else:
+            buf = f"{buf}\n{line}"
+        while ";" in buf:
+            piece, _, rest = buf.partition(";")
+            out.append((start, piece.strip()))
+            start, buf = i, rest.strip()
+    if buf:
+        out.append((start, buf))
+    return [(i, s) for i, s in out if s]
+
+
+def unread_results(text: str, candidates: list[dict], vocab) -> list[tuple[int, str]]:
+    """Printed segments of the page that start with the label of a KNOWN test
+    (exact vocabulary match) and a number, and that no candidate quotes."""
+    from oncofiles.curated.verifier import table_ws
+
+    quotes = [table_ws(c.get("evidence")).casefold() for c in candidates]
+    out = []
+    for i, segment in _segments(text):
+        flat = table_ws(segment)
+        m = _FIRST_NUMBER.search(flat)
+        label = flat[: m.start()].strip(" :*") if m else ""
+        if not label or vocab.match(label) is None:
+            continue
+        head = flat[: m.end()].casefold()
+        if not any(head in q for q in quotes):
+            out.append((i, segment))
+    return out
+
+
+def second_look(
+    res: PageResult, text: str, *, vocab, cfg: xcall.CallSettings, chat, known: frozenset[str]
+) -> dict | None:
+    """Ask once more for the results of a dense page the first answer left out,
+    under the same prompt and with the page's own heading and date lines as
+    Context. Adds the new candidates to ``res``. A failed call changes nothing:
+    the first answer stands. Returns counts, or None when nothing was missing."""
+    missing = unread_results(text, res.candidates, vocab)
+    if not missing:
+        return None
+    lines = text.split("\n")
+    blocks: dict[tuple[str, ...], list[str]] = {}
+    for i, segment in missing:
+        blocks.setdefault(xcall.heading_context(lines[:i]), []).append(segment)
+    out = {"segments": len(missing), "calls": 0, "items": 0, "failed": 0}
+    for context, segments in list(blocks.items())[:SECOND_LOOK_MAX_CALLS]:
+        user = f"Page {res.page_number}:\n"
+        if context:
+            user += "Context:\n" + "\n".join(context) + "\nText:\n"
+        look = PageResult(page_number=res.page_number)
+        parsed = xcall.call_and_parse(
+            look, system=SYSTEM_PROMPT, user=user + ";\n".join(segments),
+            response_format=RESPONSE_FORMAT if _structured_output() else None,
+            parse_content=parse_answer, parse_reasoning=parse_reasoning_channel, cfg=cfg,
+            chat=chat, shape=lambda raw, used: answer_shape(raw, known, field_used=used),
+            label="llm extract (second look)",
+        )  # fmt: skip
+        out["calls"] += 1
+        res.seconds += look.seconds
+        if parsed is None or not look.assessed:
+            out["failed"] += 1
+            continue
+        for raw_item in parsed:
+            cand, _why = normalize_item(raw_item)
+            if cand is None or not unread_results(cand["evidence"], res.candidates, vocab):
+                continue  # not one of the results asked for
+            cand["page_number"] = res.page_number
+            cand["answer_source"] = look.answer_source
+            out.setdefault("new", []).append(cand)
+    new = out.pop("new", [])
+    res.candidates += new
+    out["items"] = len(new)
+    return out
+
+
 def spoken_candidate(cand: dict, index) -> tuple[dict | None, str | None]:
     """A lab candidate of a visit transcript (#1495) with its evidence cleaned
     (times and speaker labels the model copied removed) when that quote is
@@ -1109,7 +1209,10 @@ def extract_document(
             continue
         pr = extract_page(text, page_number=number, chat=chat, known=known, cfg=cfg, spoken=spoken)
         results.append(pr)
-        page_diag[str(number)] = pr.diagnostics()
+        look = None
+        if pr.assessed and pr.split_mode == "density" and not spoken and not (stop and stop()):
+            look = second_look(pr, text, vocab=vocab, cfg=cfg, chat=chat, known=known)
+        page_diag[str(number)] = pr.diagnostics() | ({"second_look": look} if look else {})
         seconds += pr.seconds
         dropped.update(pr.dropped)
         finish[str(number)] = pr.finish_reason

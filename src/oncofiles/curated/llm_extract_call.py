@@ -635,6 +635,10 @@ class DenseChunk:
     context_dated_head: int = 0
 
 
+def prints_date(line: str) -> bool:
+    return bool(_PRINTED_DATE.search(line))
+
+
 def result_like(segment: str) -> bool:
     """A segment that may hold a result: a letter and a digit once printed
     dates and times are left out (so "Odber: 5.3.2027 07:40" is not one)."""
@@ -690,6 +694,18 @@ def _label_prefix(line: str, first_end: int) -> str | None:
     return prefix if prefix and not result_like(prefix) else None
 
 
+def _wrapped_tail(lines: list[str], unit: tuple) -> bool:
+    """The rest of a result wrapped onto the next line ("KREA S 71,3" / ".. 69,7;"):
+    it opens a line, holds a number but no letter and no date, and the line
+    before did not end its segment. It stays with that result."""
+    li, a, b, _ = unit
+    text = lines[li][a:b]
+    if a or not li or lines[li - 1].rstrip().endswith((";", ":")):
+        return False
+    has_digit = any(c.isdigit() for c in text)
+    return has_digit and not _LETTER.search(text) and not _PRINTED_DATE.search(text)
+
+
 def split_by_density(
     text: str,
     per_chunk: int = DENSE_SEGMENTS_PER_CHUNK,
@@ -740,6 +756,8 @@ def split_by_density(
         cur.append(unit)
         if unit[3]:
             count, last_result = count + 1, len(cur) - 1
+        elif not by_lines and last_result == len(cur) - 2 >= 0 and _wrapped_tail(lines, unit):
+            last_result += 1
     groups.append(cur)
 
     has_result = [False] * len(lines)
@@ -808,6 +826,23 @@ def split_by_density(
             )
         )
     return out
+
+
+def heading_context(lines: list[str]) -> tuple[str, ...]:
+    """The date and heading lines among ``lines`` that hold no result, at most
+    ``_CONTEXT_MAX_LINES`` (the first 3 and the last 5), as a chunk's Context."""
+    out = []
+    for raw in lines:
+        line = raw.strip()
+        if not line or len(line) > _CONTEXT_MAX_CHARS:
+            continue
+        if any(result_like(raw[a:b]) for a, b in segment_spans(raw)):
+            continue
+        if _PRINTED_DATE.search(line) or _is_heading(line):
+            out.append(line)
+    if len(out) > _CONTEXT_MAX_LINES:
+        out = out[:3] + out[-(_CONTEXT_MAX_LINES - 3) :]
+    return tuple(out)
 
 
 _DATED_HEAD_MAX_WORDS = 4  # label words kept in front of the date

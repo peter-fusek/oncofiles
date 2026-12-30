@@ -102,6 +102,7 @@ DOC_KEYS = frozenset(
         "llm_no_value_codes",
         "agreement_by_code",
         "would_store",
+        "rerun",  # codes of machine rows a re-run left out: kept / dropped
         "skipped",
         "code_proposals",
         "printed_duplicates",  # #1495: a transcript's facts a printed value hides
