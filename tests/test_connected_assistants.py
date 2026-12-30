@@ -645,6 +645,15 @@ async def test_one_notice_per_grant_in_the_accounts_language(db, provider, smtp,
     assert all(r["notice_sent_at"] for r in await _rows(db))
 
 
+async def _older(db, email: str) -> None:
+    """Grants of one second have no fixed order: this account came first."""
+    await db.db.execute(
+        "UPDATE mcp_oauth_tokens SET granted_at = ? WHERE user_email = ?",
+        (persistent_oauth.iso_now(time.time() - 60), email),
+    )
+    await db.db.commit()
+
+
 async def test_one_flooded_account_never_holds_back_the_notices_of_others(
     db, provider, smtp, monkeypatch
 ):
@@ -655,6 +664,7 @@ async def test_one_flooded_account_never_holds_back_the_notices_of_others(
     for n in range(4):
         await _grant(provider, OWNER, challenge=f"flood-{n}")
     await _grant(provider, OTHER, client_id=GPT, challenge="victim")
+    await _older(db, OWNER)
     out = await connected_assistants.send_due_grant_notices(db, limit=2)
     assert out == {"sent": 2, "failed": 0}
     assert [m["To"] for m in _messages(smtp)] == [OWNER, OTHER]
@@ -675,6 +685,7 @@ async def test_an_address_that_always_fails_goes_behind_the_others(db, provider,
     for n in range(4):
         await _grant(provider, OWNER, challenge=f"failing-{n}")
     await _grant(provider, OTHER, client_id=GPT, challenge="victim")
+    await _older(db, OWNER)
     assert await connected_assistants.send_due_grant_notices(db, limit=2) == {
         "sent": 1,
         "failed": 1,
