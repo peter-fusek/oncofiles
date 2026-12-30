@@ -660,6 +660,33 @@ async def test_one_flooded_account_never_holds_back_the_notices_of_others(
     assert [m["To"] for m in _messages(smtp)] == [OWNER, OTHER]
 
 
+async def test_an_address_that_always_fails_goes_behind_the_others(db, provider, smtp, monkeypatch):
+    """#1618: many owed notices of an address the relay always refuses take one
+    place of a pass, and none before the others in the next pass."""
+    monkeypatch.setenv("OAUTH_GRANT_NOTICE_ENABLED", "true")
+    monkeypatch.setattr(connected_assistants, "_notice_failures", {})
+    tried: list[str] = []
+
+    async def send(to, *_args, **_kw):
+        tried.append(to[0])
+        return to[0] != OWNER
+
+    monkeypatch.setattr(mailer, "send_mail", send)
+    for n in range(4):
+        await _grant(provider, OWNER, challenge=f"failing-{n}")
+    await _grant(provider, OTHER, client_id=GPT, challenge="victim")
+    assert await connected_assistants.send_due_grant_notices(db, limit=2) == {
+        "sent": 1,
+        "failed": 1,
+    }
+    assert tried == [OWNER, OTHER]
+    await _grant(provider, OTHER, client_id=GPT, challenge="victim-2")
+    tried.clear()
+    assert (await connected_assistants.send_due_grant_notices(db, limit=1))["sent"] == 1
+    assert tried == [OTHER]
+    assert OWNER not in repr(connected_assistants._notice_failures)
+
+
 async def test_a_refused_send_is_retried_by_the_next_pass(db, provider, monkeypatch):
     monkeypatch.setenv("OAUTH_GRANT_NOTICE_ENABLED", "true")
     fake_smtp.install(monkeypatch, fail_with=OSError("synthetic relay down"))

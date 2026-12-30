@@ -31,6 +31,7 @@ Logs carry codes and counts only, never an address or a grant id.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -355,6 +356,13 @@ _KIND_LABELS = {
 # never mails old grants), at most this many per loop pass.
 NOTICE_MAX_AGE_S = 24 * 3600
 NOTICE_BATCH = 20
+# Failed sends in a row per address digest (this process only): an address that
+# keeps failing goes behind everybody else (#1618).
+_notice_failures: dict[str, int] = {}
+
+
+def _address_key(address: str) -> str:
+    return hashlib.sha256(address.strip().lower().encode()).hexdigest()
 
 
 def notice_enabled() -> bool:
@@ -424,20 +432,29 @@ async def send_due_grant_notices(db, *, limit: int = NOTICE_BATCH) -> dict[str, 
     except Exception as exc:  # noqa: BLE001 - next pass tries again
         logger.warning("connected assistants: notice scan failed (%s)", type(exc).__name__)
         return out
+    keys = {_address_key(address) for _grant, address in owed}
+    for gone in [k for k in _notice_failures if k not in keys]:
+        del _notice_failures[gone]
+    owed.sort(key=lambda row: _notice_failures.get(_address_key(row[1]), 0))  # stable: oldest first
     tried = 0
+    failed_now: set[str] = set()
     for grant_uuid, address in owed:
         if tried >= limit:
             break
-        # #1618: an account that got its day's notices never takes a place of
-        # the pass, else its refused ones would hold back everybody else's
-        if mailer.security_notice_capped(address):
+        # #1618: one account never holds back everybody else's notices: not
+        # after its day's limit, and not after a failure in this pass
+        key = _address_key(address)
+        if key in failed_now or mailer.security_notice_capped(address):
             continue
         tried += 1
         code = await send_grant_notice(db, grant_uuid)
         if code == "sent":
             out["sent"] += 1
+            _notice_failures.pop(key, None)
         elif code in ("send_failed", "failed"):
             out["failed"] += 1
+            failed_now.add(key)
+            _notice_failures[key] = _notice_failures.get(key, 0) + 1
     return out
 
 
