@@ -117,7 +117,7 @@ AboutParam = Annotated[
 
 def _today() -> date:
     """Today in the patient zone (one place, so tests can fix the clock)."""
-    return clock.today()
+    return date.fromisoformat(clock.today())
 
 
 def _transport(ctx: Context) -> str:

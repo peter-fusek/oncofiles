@@ -49,6 +49,7 @@ TODAY = date(2027, 7, 1)
 SAID_DAY = "2027-06-20"
 HGB = 132
 HGB_PRINTED_OTHER = 118
+REAL_TODAY = tools._today  # the fixture below fixes the clock for every other test
 SRC = Path(tools.__file__).resolve().parent.parent
 FACTS_300 = 300
 CODES_USED = 60
@@ -827,3 +828,14 @@ async def test_list_patients_and_whoami_give_refs_for_own_records_only(hdb):
         who = json.loads(await whoami(_Ctx(hdb, "streamable-http")))
     assert {p["patient_id"] for p in listed} >= {A, B}
     assert "record_ref" not in json.dumps(listed) and "record_ref" not in json.dumps(who)
+
+
+@pytest.mark.parametrize("focus", hf.FOCUS)
+async def test_the_summary_works_with_the_real_clock(hdb, monkeypatch, focus):
+    """The clock gives ISO text; every focus without ``since`` counts days back
+    from it. The fixed clock of the other tests hid a TypeError here."""
+    monkeypatch.setattr(tools, "_today", REAL_TODAY)
+    assert isinstance(tools._today(), date)
+    with oauth(OWNER):
+        out = await summary(hdb, focus=focus)
+    assert "error" not in out and out["envelope"] == hf.ENVELOPE_VERSION
