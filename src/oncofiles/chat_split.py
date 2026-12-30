@@ -83,6 +83,10 @@ import json
 import logging
 import os
 import re
+from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
 
 from oncofiles.chat_tidy import Composite, composite_from_codes, name_key
 from oncofiles.curated.facts_rules import Vocabulary, plausible_range
@@ -99,6 +103,7 @@ LEARN_MAX_WORDS = 4  # a learnable name: at most this many words
 LEARN_MAX_CHARS = 40
 LEARN_PREFIX_MIN = 4  # a name word may match a vocabulary word by a prefix this long
 MAX_CALLS_PER_REQUEST = 5  # model calls in one tool call (at most one per item)
+MAX_CALLS_PER_DAY = 100  # model calls a UTC day for one record, previews and saves
 MAX_CANDIDATES = 12
 MAX_NAME_CANDIDATES = 5  # codes offered for one unrecognised name (#1560)
 ANSWER_TOKENS = 300
@@ -143,6 +148,57 @@ def enabled() -> bool:
     """The model steps (split + unit) are on only with ``HEALTH_FACTS_LLM_ASSIST``
     = ``true`` (read at call time, runtime env)."""
     return os.environ.get(SWITCH_ENV, "") == "true"
+
+
+_busy: set[str] = set()  # records with an assisted tool call running
+_used: Counter[str] = Counter()  # record → model calls on ``_used_day``
+_used_day = ""
+
+
+class AssistTurn:
+    """The model calls one tool call may still make, and those it made."""
+
+    def __init__(self, left: int) -> None:
+        self.left, self.calls = left, 0
+
+    def take(self) -> bool:
+        if self.calls >= self.left:
+            return False
+        self.calls += 1
+        return True
+
+
+@contextmanager
+def assist_turn(record: str) -> Iterator[AssistTurn]:
+    """#1618: the shared local model serves one assisted tool call per record at
+    a time, and ``MAX_CALLS_PER_DAY`` calls a day. Over either limit the turn
+    has no calls left, so the items come back as without the model: the
+    assistant asks the person. In memory: a restart starts the count again."""
+    global _used_day
+    day = datetime.now(UTC).date().isoformat()
+    if day != _used_day:
+        _used.clear()
+        _used_day = day
+    if record in _busy:
+        logger.info("health_facts_assist: skipped code=busy")
+        yield AssistTurn(0)
+        return
+    left = max(0, MAX_CALLS_PER_DAY - _used[record])
+    if not left:
+        logger.info("health_facts_assist: skipped code=daily_limit")
+    turn = AssistTurn(min(MAX_CALLS_PER_REQUEST, left))
+    _busy.add(record)
+    try:
+        yield turn
+    finally:
+        _busy.discard(record)
+        _used[record] += turn.calls
+
+
+def reset_assist() -> None:
+    """Forget the turns and counts (tests)."""
+    _busy.clear()
+    _used.clear()
 
 
 def candidates(vocab: Vocabulary, name: str, unit: str | None,

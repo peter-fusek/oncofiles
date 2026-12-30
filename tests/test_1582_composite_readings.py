@@ -74,6 +74,7 @@ def model(monkeypatch) -> FakeModel:
 
 @pytest.fixture
 def switch_on(monkeypatch):
+    chat_split.reset_assist()
     monkeypatch.setenv(chat_split.SWITCH_ENV, "true")
 
 
