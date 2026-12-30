@@ -335,3 +335,16 @@ async def test_a_period_is_confirmed_only_when_every_date_is(hdb):  # noqa: F811
     await _decide(hdb, start["statement_id"], "confirm")
     (now,) = await ae.current(hdb, A, h.TODAY)
     assert now["verification"] == "verified"
+
+
+async def test_an_unconfirmed_last_event_keeps_the_period_unverified(hdb):  # noqa: F811
+    with h.oauth(h.OWNER):
+        for item in (
+            leave("e-1", "started", when_iso="2027-05-10"),
+            leave("e-2", "extended", when_iso="2027-06-01", valid_until="2027-07-20"),
+        ):
+            await _decide(hdb, (await _one(hdb, item))["statement_id"], "confirm")
+        assert (await ae.current(hdb, A, h.TODAY))[0]["verification"] == "verified"
+        await _one(hdb, leave("e-3", "extended", when_iso="2027-06-20", issued_by=ISSUER))
+    (now,) = await ae.current(hdb, A, h.TODAY)
+    assert now["issued_by"] == ISSUER and now["verification"] == "unverified"

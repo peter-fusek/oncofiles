@@ -387,10 +387,11 @@ def periods(rows: list[dict], today: date) -> list[dict]:
 
 def _weakest(period: dict) -> dict:
     """The event that speaks for the period's verification: a period counts as
-    confirmed only when every event giving one of its dates is."""
+    confirmed only when every event giving a date or a shown detail is."""
     giving = [e for e in (period["from_event"], period["until_event"]) if e]
+    giving.append(period["events"][-1])  # its issuer, form and action are shown
     order = ("unverified", "machine", "corrected", "verified")
-    return min(giving or period["events"], key=lambda e: order.index(e["verification"]))
+    return min(giving, key=lambda e: order.index(e["verification"]))
 
 
 def view(period: dict, patient_id: str) -> dict:
