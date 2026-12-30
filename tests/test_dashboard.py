@@ -793,7 +793,7 @@ def test_readiness_caller_is_operator_with_no_auth():
 
 
 def test_readiness_caller_is_operator_admin_session_cookie():
-    """A same-origin dashboard fetch auto-includes the oncofiles_session
+    """A same-origin dashboard fetch auto-includes the __Host-oncofiles_session
     cookie. Admins on the cookie path should get the full diagnostic payload."""
     from oncofiles.server import _make_session_token, _readiness_caller_is_operator
 
@@ -806,7 +806,7 @@ def test_readiness_caller_is_operator_admin_session_cookie():
         # URL-encode like the live dashboard.
         from urllib.parse import quote
 
-        cookie = f"oncofiles_session={quote(token, safe='')}"
+        cookie = f"__Host-oncofiles_session={quote(token, safe='')}"
         assert _readiness_caller_is_operator(_make_cookie_request(cookie_value=cookie))
 
 
@@ -823,7 +823,7 @@ def test_readiness_caller_is_operator_non_admin_session_cookie():
         token = _make_session_token("caregiver@example.com")
         from urllib.parse import quote
 
-        cookie = f"oncofiles_session={quote(token, safe='')}"
+        cookie = f"__Host-oncofiles_session={quote(token, safe='')}"
         assert not _readiness_caller_is_operator(_make_cookie_request(cookie_value=cookie))
 
 
@@ -836,9 +836,9 @@ def test_readiness_caller_is_operator_garbage_cookie():
         patch("oncofiles.server.DASHBOARD_ADMIN_EMAILS", {"admin@oncofiles.com"}),
     ):
         for cookie in (
-            "oncofiles_session=not-a-token",
-            "oncofiles_session=",
-            "other_cookie=xyz; oncofiles_session=garbage|123|deadbeef|abc",
+            "__Host-oncofiles_session=not-a-token",
+            "__Host-oncofiles_session=",
+            "other_cookie=xyz; __Host-oncofiles_session=garbage|123|deadbeef|abc",
         ):
             assert not _readiness_caller_is_operator(_make_cookie_request(cookie_value=cookie))
 

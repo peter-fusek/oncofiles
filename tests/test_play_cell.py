@@ -827,7 +827,7 @@ async def test_rate_limit_is_by_address_whatever_header_is_sent(play_db, monkeyp
         for i in range(5):
             headers = {**ACCEPT, "authorization": f"Bearer synthetic-{i}"}
             if i % 2:
-                headers = {**ACCEPT, "cookie": f"oncofiles_session=synthetic-{i}"}
+                headers = {**ACCEPT, "cookie": f"__Host-oncofiles_session=synthetic-{i}"}
             r = await http.post(f"{url}/mcp", content=json.dumps(listing), headers=headers)
             codes.append(r.status_code)
     assert codes[:2] == [200, 200] and codes[2:] == [429, 429, 429]

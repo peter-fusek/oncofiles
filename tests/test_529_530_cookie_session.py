@@ -2,7 +2,7 @@
 
 #529: ``/dashboard/verify`` used to return the session token in its JSON body
 and the dashboard kept it in ``sessionStorage``, readable by any injected
-script. Now the HttpOnly ``oncofiles_session`` cookie is the only credential:
+script. Now the HttpOnly ``__Host-oncofiles_session`` cookie is the only credential:
 the body carries no token, the dashboard sends no Authorization header, and
 the server reads the cookie for dashboard routes (the ``Bearer session:``
 header and the operator bearer keep working for tests, scripts and ops). A
@@ -85,7 +85,7 @@ def _client(db: Database) -> httpx.AsyncClient:
 
 def _set_cookie(client: httpx.AsyncClient, email: str = CAREGIVER) -> str:
     token = server._make_session_token(email)
-    client.cookies.set("oncofiles_session", quote(token, safe=""), domain=HOST)
+    client.cookies.set("__Host-oncofiles_session", quote(token, safe=""), domain=HOST)
     return token
 
 
@@ -123,10 +123,10 @@ async def test_verify_sets_only_the_cookie_and_no_token_in_the_body(cdb, monkeyp
         }
         assert "session_token" not in body
         set_cookie = resp.headers["set-cookie"].lower()
-        assert "oncofiles_session=" in set_cookie
+        assert "__host-oncofiles_session=" in set_cookie  # lower-cased above
         assert "httponly" in set_cookie and "secure" in set_cookie
         assert "samesite=lax" in set_cookie
-        cookie_value = client.cookies.get("oncofiles_session")
+        cookie_value = client.cookies.get("__Host-oncofiles_session")
         assert cookie_value and cookie_value not in resp.text
         assert resp.headers.get("cache-control") == "no-store"
         # ... and that cookie alone is a working dashboard session.
@@ -152,7 +152,7 @@ async def test_cookie_only_read(cdb):
 
 async def test_forged_or_expired_cookie_is_unauthorized(cdb, monkeypatch):
     async with _client(cdb) as client:
-        client.cookies.set("oncofiles_session", "forged-synthetic-session", domain=HOST)
+        client.cookies.set("__Host-oncofiles_session", "forged-synthetic-session", domain=HOST)
         assert (await client.get("/api/patients")).status_code == 401
     monkeypatch.setattr(server, "_SESSION_MAX_AGE", -10)
     async with _client(cdb) as client:
@@ -302,7 +302,7 @@ async def test_logout_revokes_the_cookie_session(cdb):
     assert server._verify_session_token(token) is None
     # The revoked token, replayed as a cookie, no longer authenticates.
     async with _client(cdb) as client:
-        client.cookies.set("oncofiles_session", quote(token, safe=""), domain=HOST)
+        client.cookies.set("__Host-oncofiles_session", quote(token, safe=""), domain=HOST)
         assert (await client.get("/api/patients")).status_code == 401
 
 
@@ -332,7 +332,7 @@ async def test_verify_route_error_shapes(cdb, monkeypatch, code, status, error):
         assert resp.status_code == status
         assert resp.json() == {"error": error}
         assert "set-cookie" not in resp.headers
-        assert client.cookies.get("oncofiles_session") is None
+        assert client.cookies.get("__Host-oncofiles_session") is None
 
 
 async def test_verify_route_refuses_unverified_email(cdb, monkeypatch):
@@ -460,7 +460,7 @@ async def test_consent_flow_uses_the_cookie_from_verify(cdb, monkeypatch):
     async with _client(cdb) as client:
         resp = await client.post("/dashboard/verify", json={"credential": "synthetic-jwt"})
         assert resp.status_code == 200
-        cookie = "oncofiles_session=" + client.cookies.get("oncofiles_session")
+        cookie = "__Host-oncofiles_session=" + client.cookies.get("__Host-oncofiles_session")
 
     app = t898._FastMCPLike(provider)
     start, page = await t898._call(app, qs=t898._qs("chal-529"), cookie=cookie)

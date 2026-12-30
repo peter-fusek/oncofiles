@@ -53,7 +53,7 @@ before any auth or DB work:
 
 * ``static``  — the operator ``MCP_BEARER_TOKEN`` (constant-time compare). Trusted.
 * ``session`` — a dashboard session (``Bearer session:…`` or the
-  ``oncofiles_session`` cookie). Its HMAC is verified with the injected
+  session cookie). Its HMAC is verified with the injected
   ``session_verifier`` (no DB); only a **valid** session is keyed by the hash
   of its email (all of a user's tabs share one bucket) and trusted. An
   invalid or unverifiable session is keyed by the hash of the *whole* token,
@@ -135,7 +135,8 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from urllib.parse import unquote
+
+from oncofiles import session_cookie
 
 logger = logging.getLogger(__name__)
 
@@ -737,11 +738,9 @@ def principal_for(
                 ip=ip,
             )
     cookie = _header(scope, b"cookie")
-    if cookie:
-        for pair in cookie.split(";"):
-            name, sep, value = pair.strip().partition("=")
-            if sep and name == "oncofiles_session" and value.strip():
-                return _session_principal(unquote(value.strip()), session_verifier, ip)
+    session = session_cookie.token(session_cookie.parse([cookie])) if cookie else ""
+    if session:
+        return _session_principal(session, session_verifier, ip)
     return Principal("ip:" + ip, trusted=False, ip=ip)
 
 

@@ -540,7 +540,7 @@ def _oauth_request(db, token: str, requested: str):
 
     return SimpleNamespace(
         headers={},
-        cookies={"oncofiles_session": token},
+        cookies={"__Host-oncofiles_session": token},
         query_params={"patient_id": requested},
         path_params={"service": "drive"},
         client=SimpleNamespace(host="203.0.113.7"),

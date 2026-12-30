@@ -356,7 +356,7 @@ async def test_a_session_without_the_sub_hash_must_sign_in_again(hdb):
     mid = await _invite(hdb)
     async with _client(hdb) as client:
         token = server._make_session_token(VIEWER)  # an older session: no sub hash
-        client.cookies.set("oncofiles_session", quote(token, safe=""), domain=HOST)
+        client.cookies.set("__Host-oncofiles_session", quote(token, safe=""), domain=HOST)
         resp = await client.post(
             "/api/invitations/accept", json={"member_id": mid}, headers=SAME_ORIGIN
         )
@@ -536,7 +536,9 @@ async def test_consent_middleware_binds_the_sub_hash_end_to_end(hdb, monkeypatch
     await provider.register_client(_client_info().model_copy(update={"client_id": t898.CLIENT_ID}))
     monkeypatch.setattr("oncofiles.server.auth", provider)
     app = t898._FastMCPLike(provider)
-    cookie = "oncofiles_session=" + quote(server._make_session_token(VIEWER, _subh()), safe="")
+    cookie = "__Host-oncofiles_session=" + quote(
+        server._make_session_token(VIEWER, _subh()), safe=""
+    )
     _, page = await t898._call(app, qs=t898._qs("chal-e2e"), cookie=cookie)
     await t898._consent(app, page, cookie)
     assert len(app.codes) == 1

@@ -517,7 +517,7 @@ def _qs(challenge="chal-mw", client_id=CLIENT_ID, redirect=REDIRECT, extra=()):
 def _cookie(account=CAREGIVER) -> str:
     from oncofiles.server import _make_session_token
 
-    return "oncofiles_session=" + quote(_make_session_token(account), safe="")
+    return "__Host-oncofiles_session=" + quote(_make_session_token(account), safe="")
 
 
 class _FastMCPLike:
@@ -599,7 +599,7 @@ async def test_no_session_redirects_to_sign_in(provider):
 
 async def test_forged_session_redirects(provider):
     app = _FastMCPLike(provider)
-    start, _ = await _call(app, qs=_qs(), cookie="oncofiles_session=forged-session-token")
+    start, _ = await _call(app, qs=_qs(), cookie="__Host-oncofiles_session=forged-session-token")
     assert start["status"] == 302 and app.calls == []
 
 

@@ -47,6 +47,19 @@ FACT_COLUMNS = (
 )  # fmt: skip
 
 
+# ``confirmations`` of a shared composite = active statements of ANY record with
+# its key and components that a person confirmed. Without a WHERE it recounts
+# every row (after an erasure, #1618).
+RECOUNT_CONFIRMATIONS_SQL = (
+    "UPDATE fact_code_composites SET confirmations = ("
+    "SELECT COUNT(*) FROM chat_statements s "
+    "WHERE s.composite_key = fact_code_composites.name_key "
+    "AND s.composite_components = fact_code_composites.components_json "
+    "AND s.composite_confirmed_at IS NOT NULL AND s.status = 'active' "
+    "AND s.deleted_at IS NULL)"
+)
+
+
 class ChatStatementsMixin:
     """Row moves of ``chat_statements`` and of the facts derived from them."""
 
@@ -91,12 +104,8 @@ class ChatStatementsMixin:
             (statement_id, patient_id),
         )
         await self.db.execute(
-            "UPDATE fact_code_composites SET confirmations = ("
-            "SELECT COUNT(*) FROM chat_statements s WHERE s.composite_key = ? "
-            "AND s.composite_components = fact_code_composites.components_json "
-            "AND s.composite_confirmed_at IS NOT NULL AND s.status = 'active' "
-            "AND s.deleted_at IS NULL) WHERE name_key = ?",
-            (stmt["composite_key"], stmt["composite_key"]),
+            f"{RECOUNT_CONFIRMATIONS_SQL} WHERE name_key = ?",
+            (stmt["composite_key"],),
         )
         row = await self._cs_one(
             "SELECT confirmations FROM fact_code_composites WHERE name_key = ?",

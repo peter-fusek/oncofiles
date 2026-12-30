@@ -17,13 +17,13 @@ from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from urllib.parse import quote, unquote
+from urllib.parse import quote
 
 from fastmcp import FastMCP
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 
-from oncofiles import mailer, scheduler_singleton, session_revocation, site_icons
+from oncofiles import mailer, scheduler_singleton, session_cookie, session_revocation, site_icons
 from oncofiles.cloud_guard import local_only_task
 from oncofiles.config import (
     AI_NIGHT_WINDOW_START_UTC,
@@ -5197,13 +5197,22 @@ def _make_session_token(email: str, sub_hash: str | None = None) -> str:
     return f"{payload}|{sig}"
 
 
-def _session_cookie(request: Request) -> str:
-    """Session token from the ``oncofiles_session`` cookie, percent-decoded.
+def _expire_cookie(response: Response, name: str) -> None:
+    response.set_cookie(
+        key=name,
+        value="",
+        max_age=0,
+        expires=0,
+        httponly=True,
+        secure=True,
+        samesite="lax",
+        path="/",
+    )
 
-    The cookie is written percent-encoded (#495) and Starlette's
-    ``request.cookies`` does not decode it, so a raw read never verifies.
-    """
-    return unquote(request.cookies.get("oncofiles_session", ""))
+
+def _session_cookie(request: Request) -> str:
+    """Session token from the session cookie (``session_cookie``)."""
+    return session_cookie.token(request.cookies)
 
 
 def _log_counts(stats: dict) -> dict[str, int]:
@@ -5301,8 +5310,8 @@ def _cookie_request_cross_site(request: Request) -> bool:
 def _dashboard_session_token(request: Request) -> str:
     """The dashboard session token of a request, or ``""`` (#529).
 
-    The browser dashboard authenticates with the HttpOnly ``oncofiles_session``
-    cookie only (the token is never handed to JavaScript). An explicit
+    The browser dashboard authenticates with the HttpOnly session cookie
+    (``session_cookie``) only (the token is never handed to JavaScript). An explicit
     ``Authorization: Bearer session:…`` header (tests, scripts) still works and
     wins; any OTHER Authorization header (the operator bearer, a wrong token)
     means the cookie is not consulted. A state-changing request whose cookie
@@ -5315,8 +5324,7 @@ def _dashboard_session_token(request: Request) -> str:
     if auth_header:
         return ""
     cookies = getattr(request, "cookies", None)
-    raw = cookies.get("oncofiles_session", "") if isinstance(cookies, dict) else ""
-    token = unquote(raw) if isinstance(raw, str) else ""
+    token = session_cookie.token(cookies) if isinstance(cookies, dict) else ""
     if not token or _cookie_request_cross_site(request):
         return ""
     return token
@@ -6091,7 +6099,7 @@ async def dashboard_verify(request: Request) -> JSONResponse:
     # back in the Cookie header and the middleware's manual parser breaks.
     # `quote` is imported module-level (see line 17).
     resp.set_cookie(
-        key="oncofiles_session",
+        key=session_cookie.NAME,
         value=quote(session_token, safe=""),
         max_age=_SESSION_MAX_AGE,
         httponly=True,
@@ -6099,6 +6107,7 @@ async def dashboard_verify(request: Request) -> JSONResponse:
         samesite="lax",
         path="/",
     )
+    _expire_cookie(resp, session_cookie.LEGACY_NAME)
     return resp
 
 
@@ -6113,14 +6122,14 @@ async def api_logout(request: Request) -> JSONResponse:
 
     This endpoint:
     1. Reads the session token from `Authorization: Bearer session:…` OR
-       the `oncofiles_session` cookie.
+       the session cookie.
     2. Parses the tid + original expiry out of the token, only when the
        token still verifies (#591). A tampered or expired token already
        fails _verify_session_token, so there is nothing to revoke.
     3. Persists the tid to `session_revocations` and adds it to the
        in-memory denylist.
     4. Returns 200 with `{"ok": true}` and a `set_cookie` that expires
-       `oncofiles_session`.
+       the session cookie.
 
     Idempotent: a token without a tid (legacy 3-part format) returns 200
     with the cookie cleared but no DB write — those tokens were already
@@ -6151,16 +6160,8 @@ async def api_logout(request: Request) -> JSONResponse:
             # Fall through — still clear the cookie even if DB write failed.
 
     response = JSONResponse({"ok": True}, status_code=200)
-    response.set_cookie(
-        key="oncofiles_session",
-        value="",
-        max_age=0,
-        expires=0,
-        httponly=True,
-        secure=True,
-        samesite="lax",
-        path="/",
-    )
+    for name in (session_cookie.NAME, session_cookie.LEGACY_NAME):
+        _expire_cookie(response, name)
     return response
 
 
@@ -13125,26 +13126,16 @@ def _authorize_params(qs: str) -> tuple[dict[str, str] | None, str]:
 
 def _session_from_scope(scope) -> tuple[str, str] | None:
     """``(account, tid)`` of the request's valid dashboard session, or None."""
-    from urllib.parse import unquote as _urlunquote
-
-    for name, value in scope.get("headers", []):
-        if name.decode("latin-1").lower() != "cookie":
-            continue
-        cookie_header = value.decode("latin-1", errors="replace")
-        for pair in cookie_header.split(";"):
-            if "=" not in pair:
-                continue
-            cname, _, cvalue = pair.strip().partition("=")
-            if cname != "oncofiles_session":
-                continue
-            # URL-decode: /dashboard/verify URL-encodes the token so
-            # SimpleCookie never wraps it in double quotes ('@' is outside
-            # SimpleCookie's legal-value char set).
-            token = _urlunquote(cvalue.strip())
-            found = _verify_session_token(token, log=False)
-            if found:
-                parsed = _parse_session_token(token)
-                return found, (parsed[2] if parsed else "")
+    headers = [
+        value.decode("latin-1", errors="replace")
+        for name, value in scope.get("headers", [])
+        if name.decode("latin-1").lower() == "cookie"
+    ]
+    token = session_cookie.token(session_cookie.parse(headers))
+    found = _verify_session_token(token, log=False) if token else None
+    if found:
+        parsed = _parse_session_token(token)
+        return found, (parsed[2] if parsed else "")
     return None
 
 
@@ -13836,15 +13827,13 @@ _STRICT_DASHBOARD_CSP = (
     "upgrade-insecure-requests"
 )
 
-# Pre-#501 CSP for public HTML routes — still hardens against framing,
-# arbitrary connect-src exfil, mixed content, etc. Restores `'unsafe-inline'`
-# in script-src + style-src (the directive form CSP3 still falls back to when
-# no `*-elem` directive is present), so inline `<script>`, inline `<style>`,
-# and inline event handlers continue to execute as designed on the marketing
-# site, legal, topic, and OAuth-callback pages.
+# CSP of the public HTML routes: inline `<style>` is allowed (CSP3 falls back
+# to style-src when no `*-elem` directive is present), inline scripts are not
+# (#1618). A page with an inline `<script>` sets its own policy with the hash of
+# that block (`_hashed_csp_response`); JSON-LD is data and needs none.
 _PUBLIC_HTML_CSP = (
     "default-src 'self'; "
-    "script-src 'self' 'unsafe-inline' "
+    "script-src 'self' "
     "https://www.googletagmanager.com https://www.google-analytics.com "
     "https://accounts.google.com; "
     "style-src 'self' 'unsafe-inline' https://accounts.google.com; "

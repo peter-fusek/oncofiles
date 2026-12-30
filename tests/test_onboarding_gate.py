@@ -362,7 +362,7 @@ class _Req:
         elif email:
             token = server._make_session_token(email)
             if cookie:
-                self.cookies["oncofiles_session"] = token
+                self.cookies["__Host-oncofiles_session"] = token
             else:
                 self.headers["authorization"] = f"Bearer session:{token}"
         self._body = body or {}
@@ -787,7 +787,7 @@ async def test_callback_refuses_a_first_link_once_closed(http, gate, db, monkeyp
     token, state = _session_state(http, CARER)
     gate("closed")
     req = _Req(query={"state": state, "code": "synthetic-code"}, db=db)
-    req.cookies["oncofiles_session"] = token
+    req.cookies["__Host-oncofiles_session"] = token
     _assert_onboarding_closed(await http.oauth_callback(req))
 
 
@@ -800,7 +800,7 @@ async def test_callback_existing_link_may_reconsent(http, gate, db, monkeypatch)
     gate("closed")
     token, state = _session_state(http, CARER)
     req = _Req(query={"state": state, "code": "synthetic-code"}, db=db)
-    req.cookies["oncofiles_session"] = token
+    req.cookies["__Host-oncofiles_session"] = token
     _assert_past_gate(await http.oauth_callback(req))
 
 
