@@ -746,6 +746,18 @@ def _continues(prev: str, nxt: str) -> bool:
     )
 
 
+# Two results of one test under a period: "CEA S 7,3 .. 6,1" (older .. newer).
+# Never read here (the LLM lab extractor gives two results, v17); such a line
+# is still a result line, so it does not end the dated block it stands in.
+_PAIR_LABEL = re.compile(r"^\s*([^\W\d_][^;:]{0,40}?)\s+\d+(?:[.,]\d+)?\s*\.\.(?!\.)")
+
+
+def _names_pair(line: str, vocab: Vocabulary) -> bool:
+    """Does a segment of ``line`` print a pair of results of a KNOWN test?"""
+    hits = (_PAIR_LABEL.match(s) for s in line.replace("*", "").split(";"))
+    return any(m and vocab.match(m.group(1)) for m in hits)
+
+
 def _join_wrapped(lines: list[str]) -> list[str]:
     out: list[str] = []
     for line in lines:
@@ -1005,6 +1017,7 @@ def parse_inline_results(
             # a line keeps the block only with a result of a KNOWN code (exact, not
             # fuzzy): "Dexametazón 8 mg" or "Hmotnosť 72 kg" must end it (#683 review)
             known = is_results or any(vocab.match(it[0]) for it in items)
+            known = known or (not skip and _names_pair(line, vocab))
             if not _block_header(line) and not _keeps_block(line, known):
                 block = None  # prose, a table or another dated line ends the block
             if line.strip():

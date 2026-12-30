@@ -130,7 +130,12 @@ from oncofiles.curated.reread_verify import date_printed
 # number with ``value_as_spoken`` + ``value_source: spoken_words`` in the
 # metadata. No number-word list in code: the reading is the model's, and the
 # fact keeps ``spoken_transcript`` (never machine). Printed pages unchanged.
-VERIFIER_VERSION = 12
+# v13: a word result ("negat") under a blood test's label is another specimen's
+# qualitative result (a urine strip prints "Leukocyty negat"): the label's code
+# is a measured quantity, so the result keeps no code (``qualitative_value``)
+# and is never stored as that quantity. Codes of the urine side (U_*) and codes
+# without a unit are unchanged. Also ``pair_incomplete`` (``mark_pairs``).
+VERIFIER_VERSION = 13
 
 # Document categories that ARE lab sheets: their printed report / issue date
 # is the result's date as the lab states it. On every other known category
@@ -282,6 +287,8 @@ REASONS = (
     "llm_reasoning_channel",  # parsed from reasoning_content: never machine
     "ref_not_on_page",  # a key/value block's reference range is not printed (#1248)
     "loinc_mismatch",  # the printed LOINC names another code than the label (#1248)
+    "qualitative_value",  # a word result under a measured quantity's label (v13)
+    "pair_incomplete",  # "a .. b" printed, but not both values returned (v17)
     "column_mismatch",  # a multi-day table: the value is not in its date's column (#1426)
 )
 
@@ -1116,6 +1123,17 @@ def verify(  # noqa: PLR0912, PLR0915
         loinc_row=loinc_row,
     )
     reasons += vocab_reasons
+    if (
+        row is not None
+        and not numeric
+        and value
+        and not re.search(r"\d", value)
+        and source_reason != SPOKEN_REASON
+        and row.get("unit_canonical")
+        and not row["code"].startswith("U_")
+    ):
+        reasons.append("qualitative_value")
+        row = None  # never "leukocytes in blood: negative"
     unit_canonical = row.get("unit_canonical") if row else None
 
     lo = hi = None
@@ -1178,3 +1196,59 @@ def verify(  # noqa: PLR0912, PLR0915
         "verification": "unverified" if reasons else "machine",
         "metadata": meta,
     }
+
+
+# Two results of one test under one period: "7,3 .. 6,1" = older .. newer (v17).
+_PAIR = re.compile(r"(?<![\d.,])(\d+(?:[.,]\d+)?)\s*\.\.\s*(\d+(?:[.,]\d+)?)(?![\d.,]*\d)")
+
+
+def pair_values(evidence: str | None) -> tuple[float, float] | None:
+    """The one printed pair of ``evidence`` in printed order, else None."""
+    hits = _PAIR.findall(ws(evidence))
+    if len(hits) != 1:
+        return None
+    first, second = (_num(x) for x in hits[0])
+    return None if first is None or second is None else (first, second)
+
+
+def mark_pairs(facts: list[dict]) -> list[tuple[int, dict]]:
+    """The two results of every printed pair, older first, as ``(position in
+    facts, fact)`` in the new order; every other fact stays where it is.
+
+    The report gives one period and two values and no day for either: both keep
+    the period and ``metadata.pair_index`` (1 older, 2 newer) tells them apart.
+    Two equal numbers may come back as one item (a split page drops exact
+    repeats): that item then stands for both. When only one value of a pair
+    came back, it is unverified ``pair_incomplete``."""
+    groups: dict[tuple, list[int]] = {}
+    for i, f in enumerate(facts):
+        pair = pair_values(f.get("evidence"))
+        if pair is not None and f.get("value_num") in pair:
+            key = (f.get("page_number"), f.get("label"), ws(f["evidence"]), f.get("occurred_at"))
+            groups.setdefault(key, []).append(i)
+    by_first = {members[0]: members for members in groups.values()}
+    grouped = {i for members in groups.values() for i in members}
+    out: list[tuple[int, dict]] = []
+    for i, fact in enumerate(facts):
+        if i not in grouped:
+            out.append((i, fact))
+        if i not in by_first:
+            continue
+        members = by_first[i]
+        older_value, newer_value = pair_values(fact["evidence"])
+        older = next((m for m in members if facts[m]["value_num"] == older_value), None)
+        newer = next(
+            (m for m in members if m != older and facts[m]["value_num"] == newer_value),
+            older if older_value == newer_value else None,
+        )
+        if older is None or newer is None:
+            for m in members:
+                meta = dict(facts[m]["metadata"])
+                meta["unverified_reasons"] = [
+                    *(meta.get("unverified_reasons") or []), "pair_incomplete",
+                ]  # fmt: skip
+                out.append((m, {**facts[m], "metadata": meta, "verification": "unverified"}))
+            continue
+        for n, m in enumerate((older, newer), 1):
+            out.append((m, {**facts[m], "metadata": {**facts[m]["metadata"], "pair_index": n}}))
+    return out

@@ -78,7 +78,7 @@ logger = logging.getLogger(__name__)
 # said in words is turned into digits by the local MODEL ("value") with the
 # words copied verbatim ("value_as_said"); the verifier only checks that those
 # words are in the evidence. The printed-sheet request is byte-identical.
-EXTRACTOR_VERSION = "llm-extract-v16"
+EXTRACTOR_VERSION = "llm-extract-v17"
 
 # Density split of the lab extractor (#826); the constants live with the splitter.
 DENSITY = xcall.DensitySplit()
@@ -92,6 +92,10 @@ TRANSCRIPT_DENSITY = xcall.DensitySplit(
     per_chunk=40, proactive_over=60, max_chunks=8, by_lines=True, tail_context=4
 )
 SPOKEN_DROP_PREFIX = "spoken:"
+# v17: two results of one test under one period ("CEA S 7,3 .. 6,1", older ..
+# newer): rule 11 and a worked example, one item per value; order and
+# completeness are checked by ``verifier.mark_pairs``. The transcript request
+# is byte-identical.
 
 DATE_ROLES = ("sample", "report", "other")
 _COMPARATORS = ("<=", ">=", "<", ">")
@@ -196,6 +200,10 @@ one item per row AND per date column. Its "value" is the value in THAT column of
 row, its "date_as_printed" is that column's header date, and its "date_evidence" is \
 that header date exactly as printed. The evidence is the whole row. Never give a value \
 the date of another column, and never the document date.
+11. Two results of one test printed as "7,3 .. 6,1" under a period are an older and a \
+newer result: give TWO items in printed order, one per value, each with the same whole \
+evidence ("CEA S 7,3 .. 6,1") and the period as its date. Do this for every test printed \
+that way, also when both numbers are equal; never give the pair as one value.
 """
 
 
@@ -293,6 +301,14 @@ EXAMPLES: tuple[tuple[str, str, list[dict]], ...] = (
                   date="3.5.2027", role="sample", date_evidence="3.5.2027"),
          _example("Faktor T", "4,6", "| Faktor T | 4,1 | 4,6 | mmol/l |", unit="mmol/l",
                   date="4.5.2027", role="sample", date_evidence="4.5.2027")],
+    ),
+    (
+        "Page (two results of each test under one period, older .. newer):",
+        "Laboratórne:\n2.6.2027 - 20.6.2027:\nFaktor V S 6,2 .. 5,7; Faktor W S 81 ..\n83",
+        [_example("Faktor V S", v, "Faktor V S 6,2 .. 5,7", date="2.6.2027 - 20.6.2027",
+                  role="sample", date_evidence="2.6.2027 - 20.6.2027:") for v in ("6,2", "5,7")]
+        + [_example("Faktor W S", v, "Faktor W S 81 ..\n83", date="2.6.2027 - 20.6.2027",
+                    role="sample", date_evidence="2.6.2027 - 20.6.2027:") for v in ("81", "83")],
     ),
 )  # fmt: skip
 
@@ -1121,6 +1137,9 @@ def extract_document(
             shapes.append(evidence_shape(cand.get("evidence"), page_text, known))
             if DATE_SHAPE_REASONS.intersection(fact["metadata"].get("unverified_reasons") or ()):
                 date_shapes[date_shape(cand.get("date_as_printed"))] += 1
+    ordered = verifier.mark_pairs(facts)  # both values of a printed pair, older first
+    facts = [f for _, f in ordered]
+    shapes = [shapes[i] for i, _ in ordered]
     proposals = None
     if cfg.code_proposals:  # #814, off by default: nothing above changes with it
         from oncofiles.curated import llm_code_proposals

@@ -92,7 +92,9 @@ INDEX_ENGINE = "curated-sidecar"
 #      labels now
 # v41: DocumentType ``Admin`` has its own category ``admin`` (#1674) instead of
 #      ``other``; no fact changes
-INDEX_VERSION = 41
+# v42: a line of result pairs ("7,3 .. 6,1") no longer ends the dated lab block
+#      it stands in, so the results after it keep the block's printed range
+INDEX_VERSION = 42
 TEXT_SOURCE_EXTS = {"md", "txt", "csv", "json"}
 # The only front-matter keys read from a text source's OWN text: its date,
 # the opt-out from extraction, and a request for a person's attention

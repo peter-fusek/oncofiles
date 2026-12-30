@@ -185,6 +185,8 @@ def _feed_fact(
         row["at_from"] = meta["date_range_start"]
     if meta.get("date_range_end"):
         row["at_to"] = meta["date_range_end"]
+    if meta.get("pair_index"):
+        row["pair_index"] = meta["pair_index"]
     for key in ("value", "value_text", "unit", "unit_source", "unit_document_id",
                 "ref_low", "ref_high"):  # fmt: skip
         if obs.get(key) is not None:
@@ -382,8 +384,11 @@ def _date_fields(row: dict) -> dict:
     m = _meta(row)
     if m.get("date_precision") != "range":
         return {}
-    return {"date_precision": "range", "at_from": m.get("date_range_start"),
-            "at_to": m.get("date_range_end")}  # fmt: skip
+    out = {"date_precision": "range", "at_from": m.get("date_range_start"),
+           "at_to": m.get("date_range_end")}  # fmt: skip
+    if m.get("pair_index"):  # "7,3 .. 6,1" under one period: 1 older, 2 newer
+        out["pair_index"] = m["pair_index"]
+    return out
 
 
 # a value said in a recorded visit (``transcript.SOURCE_REASON``, #1495)
@@ -547,7 +552,10 @@ def _dedupe(rows: list[dict]) -> tuple[list[dict], list[dict]]:
                              "at": other["effective_at"]},
                 })  # fmt: skip
                 continue
-        key = (r["code"], day_of(r), r["value_canonical"], r["value_text"])
+        # "141 .. 141" under one period is two results (``pair_index`` 1 and 2);
+        # the same pair printed in another document is still a duplicate
+        key = (r["code"], day_of(r), r["value_canonical"], r["value_text"],
+               _meta(r).get("pair_index"))  # fmt: skip
         if is_device(r.get("extracted_by")):
             # two weighings of one day with the same value are two measurements,
             # and a device value never hides (or is hidden by) a document value
@@ -1297,12 +1305,12 @@ async def fact_series(
     lab's own; each point says so in ``flag_source``). Unverified values are
     listed separately and left out of the statistics unless
     include_unverified=true; ``latest_any`` is the newest value of any
-    verification (its ``verification`` field says which). ``duplicates``
+    verification (see its ``verification``). ``duplicates``
     lists hidden points with both documents. A value printed under a date
-    range has ``date_precision="range"``
-    with ``at_from``/``at_to``: for a range, ``at`` is the latest possible day,
-    not a sample date. ``unit_source``: ``printed``, or ``inferred_same_lab``
-    (no unit printed; the same lab printed this code in one unit, given with
+    range has ``date_precision="range"`` with ``at_from``/``at_to``: for a
+    range, ``at`` is the latest possible day, not a sample date
+    (``pair_index`` 1 older, 2 newer: printed "a .. b"). ``unit_source``: ``printed``, or
+    ``inferred_same_lab`` (no unit printed; the same lab's unit, from
     ``unit_document_id``: an offer, never converted). Read-only.
 
     Args:
@@ -1380,7 +1388,10 @@ async def fact_series(
             s["stats_excluded_inferred_unit"] = excluded
         s["stats_include_unverified"] = include_unverified
         # the newest value of any verification, so "current" is never months old (#635)
-        newest = max(s["values"] + s["unverified"], key=lambda p: p["at"] or "", default=None)
+        newest = max(
+            s["values"] + s["unverified"],
+            key=lambda p: (p["at"] or "", p.get("pair_index") or 0), default=None,
+        )  # fmt: skip
         s["latest_any"] = (
             {
                 k: newest[k]
@@ -1389,6 +1400,7 @@ async def fact_series(
                     "date_precision",
                     "at_from",
                     "at_to",
+                    "pair_index",
                     "value",
                     "unit",
                     "unit_source",

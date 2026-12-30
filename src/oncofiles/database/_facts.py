@@ -132,6 +132,27 @@ def _extractor_days(row: dict) -> set[str]:
     return days
 
 
+def _pair_index(row: dict) -> int | None:
+    try:
+        meta = json.loads(row.get("metadata_json") or "{}")
+    except ValueError:
+        return None
+    return meta.get("pair_index") if isinstance(meta, dict) else None
+
+
+def _newest_of_pairs(rows: list[dict]) -> list[dict]:
+    """Without the older value of a printed pair ("7,3 .. 6,1" under one
+    period, ``metadata.pair_index`` 1) when its newer one (2) of the same code
+    and document is among ``rows``: both share the period's end day. An older
+    value whose partner is not there (unverified, retracted) stays."""
+
+    def key(r: dict) -> tuple:
+        return r.get("code"), r.get("source_document_id")
+
+    newer = {key(r) for r in rows if _pair_index(r) == 2}
+    return [r for r in rows if _pair_index(r) != 1 or key(r) not in newer]
+
+
 class FactsMixin:
     """Entities, facts and the timeline/series views."""
 
@@ -1000,7 +1021,7 @@ class FactsMixin:
             "SELECT * FROM latest_fact_v WHERE patient_id = ? ORDER BY category, code",
             (patient_id,),
         ) as cur:
-            return _rows(await cur.fetchall())
+            return _newest_of_pairs(_rows(await cur.fetchall()))
 
     async def fact_names(
         self, *, patient_id: str, ids: list[int]
@@ -1324,7 +1345,7 @@ class FactsMixin:
             "ORDER BY s.category, s.code",
             (patient_id,),
         ) as cur:
-            return _rows(await cur.fetchall())
+            return _newest_of_pairs(_rows(await cur.fetchall()))
 
     # ── dashboard feed (#726) ─────────────────────────────────────────
 

@@ -357,15 +357,19 @@ def test_worked_examples_quote_segments_and_every_one_verifies_as_machine():
         for item in facts:
             fact = verifier.verify(item, page_text=page, vocab=vocab)
             assert fact["verification"] == "machine", (item["label_as_printed"], fact["metadata"])
-            if "\n" in item["evidence"]:  # a key/value form: a block of field lines (#1248)
+            if ": " in item["evidence"]:  # a key/value form: a block of field lines (#1248)
                 assert fact["metadata"]["evidence_match"] == "kv_block"
                 assert item["date_as_printed"] not in item["evidence"]
+                continue
+            if "\n" in item["evidence"]:  # a pair of results wrapped onto the next line (v17)
+                assert verifier.pair_values(item["evidence"])
                 continue
             line = next(ln for ln in page.split("\n") if item["evidence"] in ln)
             if xcall.count_result_segments(line) > 1:
                 multi += 1
                 assert item["evidence"] != line and ";" not in item["evidence"]
-                others = [o["label_as_printed"] for o in facts if o is not item]
+                others = [o["label_as_printed"] for o in facts
+                          if o["label_as_printed"] != item["label_as_printed"]]  # fmt: skip
                 assert not any(o in item["evidence"] for o in others)
             assert len(item["evidence"]) <= 60
             assert item["date_as_printed"] not in item["evidence"]
@@ -377,7 +381,7 @@ def test_worked_examples_quote_segments_and_every_one_verifies_as_machine():
 
 def test_the_prompt_asks_for_the_segment_and_explains_context_lines():
     prompt = llm_extract.SYSTEM_PROMPT
-    assert llm_extract.EXTRACTOR_VERSION == "llm-extract-v16"
+    assert llm_extract.EXTRACTOR_VERSION == "llm-extract-v17"
     assert "never the whole line" in prompt and "evidence line" not in prompt
     assert '"Context:"' in prompt and "never return a result from a Context line" in prompt
-    assert prompt.count("Example ") == len(llm_extract.EXAMPLES) == 9
+    assert prompt.count("Example ") == len(llm_extract.EXAMPLES) == 10
