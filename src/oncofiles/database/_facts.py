@@ -396,6 +396,7 @@ class FactsMixin:
         extracted_by: str,
         family: str | None = None,
         journal: list | None = None,
+        keep: set[int] | frozenset[int] = frozenset(),
     ) -> dict:
         """Re-extraction of one document: soft-delete its machine facts, insert new ones.
 
@@ -426,6 +427,9 @@ class FactsMixin:
         the inserted row ids under ``inserted`` (for provenance). Each side
         never touches the other's rows, and ``extracted_by`` must belong to
         the family (checked here, not trusted).
+
+        ``keep`` (lab writer only): row ids of the family that stay as they
+        are because the new run did not read them again; they keep their id.
 
         Afterwards the document's fact review journal (#1052) is applied
         (``apply_fact_review_journal``): ``journal`` is the sidecar's list as
@@ -466,7 +470,7 @@ class FactsMixin:
         removed = 0
         for r in existing:
             fid = current_ids[r["id"]]
-            if r["verification"] in PROTECTED_VERIFICATION:
+            if r["verification"] in PROTECTED_VERIFICATION or r["id"] in keep:
                 taken.add(fid)
                 if not r["fhir_id"]:  # freeze the id readers already saw
                     await self.db.execute(

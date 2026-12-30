@@ -40,6 +40,12 @@ Rules (infra conditions on #714):
   codes belong to the clinical extractor).
 * Stable ids: ``fact_identity`` with ``family = llm-lab``, so an LLM fact id
   never equals a rule fact id (the active ``fhir_id`` index is unique).
+* A sampled re-run may leave out a result it read before, so a re-extraction
+  is a union (``_unread_rows``, as #819 for the clinical kinds): an old
+  ``machine`` row stays when the new run returned nothing for it, no other
+  writer holds it, and today's verifier still accepts its quote on today's
+  page under the same code (its printed day, transcription reasons and
+  birth dates of today included, ``SourceState``). Every other old row is replaced as before.
 * Re-extraction goes through ``replace_document_facts(family=llm-lab)``: it
   soft-deletes only this family's rows of the document, with an audit row,
   and never verified / corrected ones; the rule re-extraction
@@ -50,9 +56,10 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from dataclasses import dataclass
 
 from oncofiles.curated import verifier
-from oncofiles.curated.facts_rules import range_window
+from oncofiles.curated.facts_rules import Vocabulary, range_window
 from oncofiles.curated.llm_extract import EXTRACTOR_VERSION
 from oncofiles.database._facts import LLM_LAB_FAMILY, PROTECTED_VERIFICATION
 from oncofiles.models import Device, ProvenanceRecord
@@ -148,7 +155,103 @@ def _blocked(fact: dict, others: list[dict]) -> bool:
     return False
 
 
-async def plan_document(db, *, patient_id: str, document_id: int, facts: list[dict]) -> dict:
+@dataclass(frozen=True)
+class SourceState:
+    """What the verifier knows about the document today. Without it (or without
+    a known birth date) no old row is kept (fail closed)."""
+
+    birth_dates: frozenset[str]
+    source_reason: str | None
+    source_reason_pages: list | None
+    document_category: str | None
+    # the page texts the extraction read (through ``llm_input``); never read here
+    pages: dict[int, str]
+
+
+def _still_valid(row: dict, vocab: Vocabulary, source: SourceState) -> bool:
+    """Would today's verifier read the same result out of this row's quote, on
+    today's page and with what is known about the source today?"""
+    page = row.get("page_number") or 0
+    text = source.pages.get(page)
+    meta = _meta(row.get("metadata_json"))
+    days = {str(d or "")[:10] for d in (row.get("occurred_at"), meta.get("date_range_start"),
+                                        meta.get("date_range_end"))}  # fmt: skip
+    if days & verifier._birth_isos(source.birth_dates):
+        return False
+    if not text or verifier.TRANSCRIPTION_REASONS.intersection(verifier.stored_reasons(row)):
+        return False
+    if not (days := days - {""}) or not all(verifier.date_printed(d, text) for d in days):
+        return False  # its day, or both ends of its period, must be printed today
+    value = row.get("value_text")
+    if value is None and row.get("value_num") is not None:
+        value = f"{row['value_num']:g}"
+    fact = verifier.verify(
+        {"label_as_printed": row.get("param"), "value": value, "unit_as_printed": row.get("unit"),
+         "evidence": row.get("evidence")},
+        page_text=text, vocab=vocab, birth_dates=source.birth_dates,
+        source_reason=verifier.reason_for_page(
+            source.source_reason, source.source_reason_pages, page
+        ),
+        document_category=source.document_category,
+    )  # fmt: skip
+    reasons = set(fact["metadata"].get("unverified_reasons") or ())
+    # the date was checked above; the rebuilt candidate carries none
+    reasons -= {"date_unknown", "date_missing", "date_evidence_mismatch"}
+    return fact["code"] == row.get("code") and not reasons
+
+
+def _read_again(row: dict, facts: list[dict]) -> bool:
+    """Did the new run return this result (same code, on a day of the row's
+    span, or the same value or quote under another day)?"""
+    quote = verifier.ws(row.get("evidence"))
+    same = [f for f in facts if f.get("code") == row.get("code")]
+    mine = {"code": row.get("code"), "occurred_at": row.get("occurred_at"),
+            "metadata": _meta(row.get("metadata_json"))}  # fmt: skip
+    if _blocked(mine, [{**f, "metadata_json": f.get("metadata")} for f in same]):
+        return True
+    return any(
+        (f.get("value_num"), f.get("value_text")) == (row.get("value_num"), row.get("value_text"))
+        or verifier.ws(f.get("evidence")) == quote
+        for f in same
+    )
+
+
+async def _unread_rows(
+    db,
+    *,
+    patient_id: str,
+    document_id: int,
+    facts: list[dict],
+    others: list[dict],
+    source: SourceState | None,
+) -> tuple[set[int], dict[str, dict[str, int]]]:
+    """(ids of this family's machine rows a re-run keeps, codes for the report)."""
+    kept: Counter = Counter()
+    dropped: Counter = Counter()
+    keep: set[int] = set()
+    rows = await db.extracted_records_of_document(
+        patient_id=patient_id, document_id=document_id, family=LLM_LAB_FAMILY
+    )
+    if source is None or not source.birth_dates:
+        return keep, {}
+    unread = [r for r in rows if r.get("verification") == "machine" and not _read_again(r, facts)]
+    if not unread:
+        return keep, {}
+    vocab = Vocabulary.from_rows(await db.fact_code_vocabulary())
+    for r in unread:
+        held = _blocked({**r, "metadata": _meta(r.get("metadata_json"))}, others)
+        if not held and _still_valid(r, vocab, source):
+            keep.add(r["id"])
+            kept[r["code"]] += 1
+        else:
+            dropped[r["code"]] += 1
+    report = {"kept_missing_in_rerun": kept, "dropped_missing_in_rerun": dropped}
+    return keep, {k: dict(sorted(c.items())) for k, c in report.items() if c}
+
+
+async def plan_document(
+    db, *, patient_id: str, document_id: int, facts: list[dict], source: SourceState | None = None
+) -> dict:
     """What a write of ``facts`` would store: the labelled facts and the
     skipped counts. Reads only; shared by the dry run and the write."""
     others = await db.coded_facts_outside_family(
@@ -165,8 +268,18 @@ async def plan_document(db, *, patient_id: str, document_id: int, facts: list[di
             skipped["skipped_rule_exists"] += 1
         else:
             to_store.append(_label(f))
+    keep, rerun = await _unread_rows(
+        db,
+        patient_id=patient_id,
+        document_id=document_id,
+        facts=to_store,
+        others=others,
+        source=source,
+    )
     return {
         "facts": to_store,
+        "keep": keep,
+        "rerun": rerun,  # machine rows the new run did not read: {what: {code: n}}
         "skipped": dict(sorted(skipped.items())),
         "would_store": dict(sorted(Counter(f["verification"] for f in to_store).items())),
     }
@@ -180,6 +293,7 @@ async def store_document(
     facts: list[dict],
     birth_dates,
     model: str | None = None,
+    source: SourceState | None = None,
 ) -> dict:
     """Replace this family's facts of one document with ``facts`` (verified
     output of ``llm_extract.extract_document``). Counts only, no values.
@@ -187,12 +301,14 @@ async def store_document(
     ``birth_dates`` are the ones the facts were verified against: without any,
     the birth-date guard was inactive and nothing is written."""
     verifier.require_dob_for_write(birth_dates)
-    plan = await plan_document(db, patient_id=patient_id, document_id=document_id, facts=facts)
+    plan = await plan_document(
+        db, patient_id=patient_id, document_id=document_id, facts=facts, source=source
+    )
     extracted_by = extracted_by_for(model)
     device_id = await device_id_for(db, model)
     res = await db.replace_document_facts(
         patient_id=patient_id, document_id=document_id, facts=plan["facts"],
-        extracted_by=extracted_by, family=LLM_LAB_FAMILY,
+        extracted_by=extracted_by, family=LLM_LAB_FAMILY, keep=plan["keep"],
     )  # fmt: skip
     added: Counter = Counter()
     for row_id, f in res.pop("inserted"):
@@ -211,6 +327,7 @@ async def store_document(
     stored = {
         "added": res["added"], "removed": res["removed"], "kept_verified": res["kept_verified"],
         "skipped_by_identity": res["skipped_by_identity"], **dict(sorted(added.items())),
+        **{k: sum(codes.values()) for k, codes in plan["rerun"].items()},
     }  # fmt: skip
     return {"stored": stored, "skipped": plan["skipped"], "extracted_by": extracted_by}
 

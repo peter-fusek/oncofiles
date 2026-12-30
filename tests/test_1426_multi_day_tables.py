@@ -223,8 +223,8 @@ def test_prompt_rule_and_worked_example():
 
 
 def test_versions_bumped_and_reason_listed():
-    assert llm_extract.EXTRACTOR_VERSION == "llm-extract-v17"
-    assert lab_store.WRITER_VERSION == "llm-lab-v17"
+    assert llm_extract.EXTRACTOR_VERSION == "llm-extract-v18"
+    assert lab_store.WRITER_VERSION == "llm-lab-v18"
     assert verifier.VERIFIER_VERSION == 13
     assert "column_mismatch" in verifier.REASONS
     assert "column_mismatch" in llm_extract.diag_reason_codes()
