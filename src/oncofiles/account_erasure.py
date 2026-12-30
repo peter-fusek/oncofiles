@@ -10,7 +10,10 @@ account; they go too (maintainer decision 2026-12-30):
 * ``account_preferences``: the language and mail choices of the account;
 * ``newsletter_subscribers``: its address on the closed waitlist.
 
-Only ever part of an erasure on request: no scheduled job may reach this
+Only ever an erasure on request: ``erase_patient`` does it for the addresses of
+the erased record, and the operator tool ``erase_account_traces``
+(:func:`erase_account`) repeats it for ONE address when that step failed, since
+the record it started from is gone by then. No scheduled job may reach this
 (``tests/test_no_automatic_deletion.py``). An account that still views somebody
 else's record, or is an administrator, keeps everything. What remains on
 purpose are keyed hashes without the address (revocation markers, access logs).
@@ -18,6 +21,7 @@ purpose are keyed hashes without the address (revocation markers, access logs).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 
@@ -113,7 +117,8 @@ def _work_sync(conn, canon: str, pref_hash: str | None, now: int, dry_run: bool)
 
 async def forget_accounts(db, addresses: list[str], *, dry_run: bool = False) -> dict:
     """Remove (or count) the traces of accounts without a record. Never
-    raises: the erasure is already committed. Counts and codes only."""
+    raises: the erasure is already committed, and :func:`erase_account` repeats
+    a failed one. Counts and codes only."""
     from oncofiles.secrets_keys import account_pref_hash
 
     out = {"accounts": 0, "still_used": 0, "connection_rows": 0, "preferences": 0, "waitlist": 0}
@@ -129,7 +134,67 @@ async def forget_accounts(db, addresses: list[str], *, dry_run: bool = False) ->
             out["accounts"] += 1
             for key, n in counts.items():
                 out[key] += n
-    except Exception as exc:  # noqa: BLE001 - reported, the operator runs it again
+    except Exception as exc:  # noqa: BLE001 - reported; erase_account repeats it
         logger.warning("erasure: account traces not removed (%s)", type(exc).__name__)
         out["error"] = "forget_failed"
+    return out
+
+
+async def erase_account(
+    db,
+    address: str | None,
+    *,
+    confirm: str | None = None,
+    reason: str | None = None,
+    dry_run: bool = True,
+    caller_email: str | None = None,
+    provider=None,
+) -> dict:
+    """The account part of an erasure on request, for ONE address without a
+    record: end its assistant connections, then remove what still names it.
+    The same guards as ``erase_patient``: a typed confirmation, a reason (never
+    stored) and a verified pre-store copy. Codes and counts, never the address."""
+    from oncofiles import connected_assistants, data_rights, pre_store
+    from oncofiles.constants import SYSTEM_NO_PATIENT
+
+    def refused(code: str) -> dict:
+        return {"status": "refused", "code": code}
+
+    address = (address or "").strip().lower()
+    if not _canon(address) or "," in address:
+        return refused("invalid_address")
+    if not await accounts_without_record(db, address):
+        return refused("has_record")
+    if dry_run:
+        return {
+            "status": "dry_run",
+            "account_traces": await forget_accounts(db, [address], dry_run=True),
+        }
+    if (confirm or "").strip().lower() != address:
+        return refused("confirm_mismatch")
+    if not (reason or "").strip():
+        return refused("reason_required")
+    if await _still_used(db, address):
+        return refused("still_used")
+    try:
+        copy_name = await asyncio.to_thread(pre_store.make_copy, db, "erase")
+    except pre_store.PreStoreError as exc:
+        logger.warning("erasure: pre-store copy failed (%s)", type(exc).__name__)
+        return refused("pre_store_failed")
+    revoked = await connected_assistants.revoke_for_erased_accounts(db, address, provider=provider)
+    traces = await forget_accounts(db, [address])
+    failed = "error" in revoked or "error" in traces
+    out = {
+        "status": "failed" if failed else "erased",
+        "assistant_grants_revoked": revoked,
+        "account_traces": traces,
+        "pre_store_copy": copy_name,
+    }
+    await data_rights.audit(
+        db,
+        patient_id=SYSTEM_NO_PATIENT,
+        tool="erase_account_traces",
+        caller_email=caller_email,
+        data=out,
+    )
     return out

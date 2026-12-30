@@ -137,6 +137,8 @@ DESTRUCTIVE_TOOLS: frozenset[str] = frozenset(
         "revoke_patient_tokens",
         # #856: admin, operator surface; hard-deletes ONE patient's rows on request
         "erase_patient",
+        # #1618: admin, operator surface; repeats the account part of an erasure
+        "erase_account_traces",
         # #1560: withdraws chat statements (soft, unconfirmed assistant rows only)
         "health_facts_retract",
     }

@@ -236,6 +236,7 @@ def test_erasure_helpers_have_one_caller_each():
     the erasure; the row delete only inside it."""
     expected = {
         "erase_patient": {"tools/patient.py", "patient_erasure.py"},
+        "erase_account": {"tools/patient.py", "account_erasure.py"},
         "erase_items_files": {"patient_erasure.py", "inbound_quarantine.py"},
         "erase_held_file": {"patient_erasure.py"},
         "_delete_rows_sync": {"patient_erasure.py"},
@@ -423,6 +424,7 @@ FORBIDDEN_IN_JOBS = (
     | {
         "delete",
         "forget_accounts",  # erasure on request only (#1618)
+        "erase_account",
         "purge_expired_trash",
         "delete_ocr_pages",
         "delete_treatment_event",

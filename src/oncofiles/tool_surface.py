@@ -267,6 +267,7 @@ OPERATOR_TOOLS: frozenset[str] = frozenset(
         "revoke_patient_tokens",
         # erasure on request (#856)
         "erase_patient",
+        "erase_account_traces",
         # one-off lifecycle e-mail to one named patient (#1136)
         "lifecycle_send",
         "dtc_genetics_import",
