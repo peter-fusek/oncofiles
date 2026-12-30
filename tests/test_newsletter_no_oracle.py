@@ -48,18 +48,47 @@ def test_check_route_is_gone():
     assert not hasattr(server, "_newsletter_check_rate")
 
 
+# (file, exact statement) -> why it is no oracle. Admin-only reads, reviewed one by one.
+REVIEWED_READS = {
+    ("account_erasure.py", "SELECT email FROM newsletter_subscribers"): (
+        "erasure on request (#1618, maintainer decision 2026-12-30): finds the erased "
+        "person's own address; only the operator tool erase_patient reaches it, and it "
+        "answers a count, never an address"
+    ),
+}
+
+
 def test_no_code_reads_the_subscriber_list():
-    """No module SELECTs from newsletter_subscribers (only the INSERT exists).
+    """No module SELECTs from newsletter_subscribers (only the INSERT exists)
+    but the reviewed ones.
 
     A read path is how a membership oracle comes back; one that is genuinely
     needed must be admin-only and land here as a reviewed exception.
     """
-    offenders = []
+    found = set()
     for path in SRC.rglob("*.py"):
         text = path.read_text(encoding="utf-8")
         for m in re.finditer(r"SELECT[^;\"']*?FROM\s+newsletter_subscribers", text, re.I | re.S):
-            offenders.append(f"{path.relative_to(SRC)}: {m.group(0)[:60]!r}")
-    assert not offenders, offenders
+            found.add((str(path.relative_to(SRC)), m.group(0)))
+    assert found == set(REVIEWED_READS)
+
+
+def test_the_reviewed_read_is_reached_only_by_the_erasure():
+    users = {
+        str(p.relative_to(SRC))
+        for p in SRC.rglob("*.py")
+        if "forget_accounts" in p.read_text(encoding="utf-8")
+    }
+    assert users == {"account_erasure.py", "patient_erasure.py"}
+    callers = {
+        str(p.relative_to(SRC))
+        for p in SRC.rglob("*.py")
+        if "patient_erasure.erase_patient(" in p.read_text(encoding="utf-8")
+    }
+    assert callers == {"tools/patient.py"}
+    from oncofiles.tool_surface import OPERATOR_TOOLS
+
+    assert "erase_patient" in OPERATOR_TOOLS
 
 
 # ── landing / client JS ──────────────────────────────────────────────────
