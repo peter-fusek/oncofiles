@@ -748,6 +748,9 @@
     .links-block > summary, .ah-setup > summary { min-height: 3.25rem; }
     .artifacts-list, .sources-list { list-style: none; }
     .artifacts-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-4); padding: var(--sp-3) 0; }
+    .assistant-link { padding: 0; border: 0; background: none; color: var(--navy); font: inherit; text-align: left; text-decoration: underline; cursor: pointer; overflow-wrap: anywhere; }
+    .assistant-link:focus-visible { outline: 2px solid var(--navy); outline-offset: 2px; }
+    .assistant-link-host { overflow-wrap: anywhere; }
     .artifacts-title { flex: 1 1 14rem; font-weight: 600; overflow-wrap: anywhere; }
     .artifacts-meta { font-size: var(--fs-meta); color: var(--ink-2); }
     .source-row { display: grid; justify-items: start; gap: var(--sp-2); padding: var(--sp-3) 0; }

@@ -595,7 +595,7 @@ def test_card_script_uses_the_dispatcher_and_no_inner_html():
     assert "'archiveArtifact|'" in block
     assert "function archiveArtifact" in JS and "function loadArtifacts" in JS
     assert "await loadArtifacts();" in JS
-    assert "rel = 'noopener noreferrer'" in block
+    assert "assistantLink(a.url)" in block  # asks first, tests/test_1618_assistant_links.py
     demo_block = JS[JS.index("var DEMO_BLOCKED_ACTIONS = {") : JS.index("window._dispatch")]
     assert "archiveArtifact: 1" in demo_block
     assert "if (path === '/api/artifacts') return d.artifacts;" in JS

@@ -242,6 +242,7 @@ def test_every_dialog_is_named_modal_and_can_be_closed():
         "onboarding-closed-overlay",
         "wizard-overlay",
         "share-overlay",
+        "assistant-link-overlay",
     }
     for ident, outer, panel in dialogs:
         attrs = outer + panel
