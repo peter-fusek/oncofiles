@@ -190,7 +190,7 @@ def _label(lang: str) -> str:
 
 
 async def _tidy(
-    raw: list, ctx: chat_tidy.TidyContext
+    raw: list, ctx: chat_tidy.TidyContext, record: str
 ) -> tuple[list[chat_tidy.TidiedItem], list[chat_tidy.Composite]]:
     """``chat_tidy.tidy_items``, then (#1582, switch ``HEALTH_FACTS_LLM_ASSIST``)
     a reading said as several numbers with no trusted composite may be split
@@ -205,7 +205,8 @@ async def _tidy(
     out = chat_tidy.tidy_items(raw, ctx)
     learned: list[chat_tidy.Composite] = []
     if chat_split.enabled():
-        out, learned = await _model_assist(raw, out, ctx)
+        with chat_split.assist_turn(record) as turn:
+            out, learned = await _model_assist(raw, out, ctx, turn)
     for t in out:
         if t.outcome == chat_tidy.OUTCOME_TIDIED and (
             "label_fuzzy" in t.flags
@@ -230,11 +231,14 @@ _MODEL_FLAGS = frozenset({"split_by_model", "code_by_model"})
 
 
 async def _model_assist(
-    raw: list, out: list[chat_tidy.TidiedItem], ctx: chat_tidy.TidyContext
+    raw: list,
+    out: list[chat_tidy.TidiedItem],
+    ctx: chat_tidy.TidyContext,
+    turn: chat_split.AssistTurn,
 ) -> tuple[list[chat_tidy.TidiedItem], list[chat_tidy.Composite]]:
     """Switch ``HEALTH_FACTS_LLM_ASSIST`` (#1582): at most ONE local-model call
-    per refused item (``chat_split``), at most ``MAX_CALLS_PER_REQUEST`` per
-    tool call. A reading the tidy could not split gets its parts (and, with no
+    per refused item (``chat_split``), as many as ``turn`` still has
+    (``chat_split.assist_turn``). A reading the tidy could not split gets its parts (and, with no
     unit said, their units) proposed; a number said without a unit gets its
     unit proposed. The tidy then decides deterministically (codes offered,
     one per number, unit rules, ``unit_is_clear``, plausible range, numbers in
@@ -244,15 +248,12 @@ async def _model_assist(
     by_index: dict[int, list[chat_tidy.TidiedItem]] = {}
     for t in out:
         by_index.setdefault(t.item_index, []).append(t)
-    calls = 0
     learned: list[chat_tidy.Composite] = []
     not_learned = units_inferred = codes_named = 0
     for i, item in enumerate(raw):
         results = by_index.get(i) or []
         if len(results) != 1 or results[0].outcome != chat_tidy.OUTCOME_NEEDS_INFO:
             continue
-        if calls >= chat_split.MAX_CALLS_PER_REQUEST:
-            break
         reason = results[0].reason
         cand = chat_tidy.split_candidate(item) if reason in chat_tidy.SPLIT_REASONS else None
         if cand is not None:
@@ -263,14 +264,16 @@ async def _model_assist(
                 # a trusted row split it, but a number had no unit
                 if unit:
                     continue
-                calls += 1
+                if not turn.take():
+                    break
                 units = await chat_split.infer_units(
                     clean["name_as_said"], clean["value_as_said"], list(trusted.components)
                 )
                 parts = chat_tidy.tidy_split(item, trusted, ctx, units=units)
                 comp = None
             else:
-                calls += 1
+                if not turn.take():
+                    break
                 comp, units = await chat_split.propose(
                     clean["name_as_said"], clean["value_as_said"], unit, sep, len(tokens),
                     ctx.vocab,
@@ -308,7 +311,8 @@ async def _model_assist(
             q = chat_tidy.code_question(item)
             if q is None:
                 continue
-            calls += 1
+            if not turn.take():
+                break
             row = await chat_split.propose_code(
                 q["name_as_said"], q["value_as_said"], q["unit_for_code"], ctx.vocab
             )
@@ -325,7 +329,8 @@ async def _model_assist(
         row = chat_tidy.unit_question(item, ctx)
         if row is None:
             continue
-        calls += 1
+        if not turn.take():
+            break
         units = await chat_split.infer_units(item["name_as_said"], item["value_as_said"], [row])
         again = chat_tidy.tidy_item_parts(item, ctx, units=units)
         if len(again) == 1 and again[0].outcome == chat_tidy.OUTCOME_TIDIED:
@@ -335,7 +340,7 @@ async def _model_assist(
     logger.info(
         "health_facts_assist: calls=%d learnable=%d not_learned=%d units_inferred=%d "
         "codes_named=%d",
-        calls, len(learned), not_learned, units_inferred, codes_named,
+        turn.calls, len(learned), not_learned, units_inferred, codes_named,
     )  # fmt: skip
     return [t for i in sorted(by_index) for t in by_index[i]], learned
 
@@ -499,7 +504,9 @@ async def health_facts_preview(
     if bad := _check_items(raw):
         return bad
     db = _get_db(ctx)
-    tidied, learned = await _tidy(raw, await _tidy_context(db, resolved.patient_id))
+    tidied, learned = await _tidy(
+        raw, await _tidy_context(db, resolved.patient_id), resolved.patient_id
+    )
     receipts = [_base_receipt(i, t, resolved.lang) for i, t in enumerate(tidied)]
     store_items = [(i, _store_item(t)) for i, t in enumerate(tidied)]
     store_items = [(i, s) for i, s in store_items if s is not None]
@@ -586,7 +593,9 @@ async def health_facts_save(
         return _error(exc.code)
     if not grant:
         return _error("write_not_allowed")
-    tidied, learned = await _tidy(raw, await _tidy_context(db, resolved.patient_id))
+    tidied, learned = await _tidy(
+        raw, await _tidy_context(db, resolved.patient_id), resolved.patient_id
+    )
     receipts = [_base_receipt(i, t, resolved.lang) for i, t in enumerate(tidied)]
     store_items = [(i, _store_item(t)) for i, t in enumerate(tidied)]
     store_items = [(i, s) for i, s in store_items if s is not None]

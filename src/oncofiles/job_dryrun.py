@@ -585,6 +585,15 @@ def dry_oauth_token_cleanup(conn: sqlite3.Connection, *, now: datetime, **_opts)
             conn, f"SELECT COUNT(*) FROM mcp_oauth_tokens WHERE {where}", (cut,)
         ),
         "would_delete_by_type": dict(sorted(by_type.items())),
+        "would_delete_rotated": _count(
+            conn,
+            f"SELECT COUNT(*) FROM mcp_oauth_rotated_tokens WHERE {q.ROTATED_WHERE}",
+            (q.rotated_cutoff(now),),
+        )
+        if _count(
+            conn, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'mcp_oauth_rotated_tokens'"
+        )
+        else 0,  # a copy from before migration 154
         "kept_no_expiry": _count(
             conn, "SELECT COUNT(*) FROM mcp_oauth_tokens WHERE expires_at IS NULL"
         ),

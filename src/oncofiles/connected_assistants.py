@@ -302,6 +302,13 @@ async def revoke_grant(db, email: str, grant_id: str, *, provider=None) -> dict:
     return {"status": "revoked", "grants": 1, "rows": n}
 
 
+async def revoke_reused_grant(db, grant_id: str, *, provider=None) -> None:
+    """Revoke a grant whose exchanged refresh token came back (#1618,
+    ``refresh_reuse``): decided by the server, so no account is checked."""
+    await _mark_revoked(db, [grant_id])
+    forget_in_memory(provider, await _grant_keys(db, [grant_id]))
+
+
 async def revoke_all(db, email: str, *, provider=None) -> dict:
     """Revoke every grant of the account ("sign out all assistants")."""
     by_grant = await _grants(db, email)

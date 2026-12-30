@@ -4566,10 +4566,11 @@ async def readiness(request: Request) -> JSONResponse:
         result["trusted_proxies"] = trusted_proxies_status()
         # #1555: the DCR and sign-up daily budgets (caps, last window counts,
         # refusals, an 80 % alert flag). In-memory counts, no DB call.
-        from oncofiles import capacity_limits
+        from oncofiles import capacity_limits, refresh_reuse
 
         result["capacity"] = capacity_limits.status()
         result["mail_budget"] = mailer.budget_status()  # #1618, counts only
+        result["refresh_token_reuse"] = refresh_reuse.status()  # #1618, counts only
         # #1021: local-model lanes (interactive first): per-lane active/waiting,
         # wait p50/p95, interactive turns per hour. In-memory counts, no DB.
         # #1162: ``models`` per routed model (its lanes + routed_fallbacks) and

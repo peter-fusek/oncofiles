@@ -216,6 +216,7 @@ TABLES: dict[str, tuple[str, str]] = {
     "patient_tokens": (_A, "patient bearer token hashes (credential)"),
     "mcp_oauth_clients": (_A, "registered MCP OAuth apps"),
     "mcp_oauth_tokens": (_A, "MCP connector token digests (credential)"),
+    "mcp_oauth_rotated_tokens": (_O, "exchanged refresh-token digests (credential, #1618)"),
     "mcp_oauth_revocations": (_A, "MCP grant revocation tombstones (credential, #1557)"),
     "newsletter_subscribers": (_A, "waitlist addresses"),
     # ── operational ──────────────────────────────────────────────────────

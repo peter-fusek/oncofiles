@@ -205,6 +205,7 @@ PLAY_EMPTY_TABLES: tuple[str, ...] = (
     "mcp_oauth_tokens",
     "mcp_oauth_clients",
     "mcp_oauth_revocations",
+    "mcp_oauth_rotated_tokens",
     "public_links",
     "patient_members",
     "session_revocations",

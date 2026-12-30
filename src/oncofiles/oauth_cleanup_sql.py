@@ -16,12 +16,23 @@ dry run loads it without touching the environment.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 # Expired MCP OAuth rows are kept this long before the cleanup removes them.
 EXPIRED_TOKEN_GRACE_S = 30 * 86400
 # Rows that expired before the cutoff (param: the integer cutoff).
 EXPIRED_WHERE = "expires_at IS NOT NULL AND expires_at < ?"
+
+
+# Digests of exchanged refresh tokens (#1618) go this long after the exchange.
+ROTATED_KEEP_DAYS = 90
+ROTATED_WHERE = "rotated_at < ?"
+
+
+def rotated_cutoff(now: datetime) -> str:
+    """The ISO cutoff for ``ROTATED_WHERE`` (``rotated_at`` is ISO-8601 UTC)."""
+    moment = now.astimezone(UTC) - timedelta(days=ROTATED_KEEP_DAYS)
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def cutoff(now: datetime) -> int:

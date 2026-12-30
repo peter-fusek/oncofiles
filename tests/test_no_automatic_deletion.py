@@ -67,6 +67,9 @@ SQL_DELETE_ALLOWLIST: dict[tuple[str, str], str] = {
         "revoked / rotated OAuth token, and the oauth_token_cleanup job's "
         "delete_expired_oauth_tokens (credential)"
     ),
+    ("persistent_oauth.py", "mcp_oauth_rotated_tokens"): (
+        "oauth_token_cleanup: digests of refresh tokens exchanged 90 days ago (credential, #1618)"
+    ),
     ("session_revocation.py", "session_revocations"): "expired logout denylist rows (auth state)",
     ("server.py", "prompt_log"): "prompt_log_cleanup: 90-day AI telemetry retention (#734 open)",
     ("dashboard_audit.py", "dashboard_access_log"): (
@@ -397,6 +400,7 @@ JOB_SQL_ALLOWLIST = {
     # oauth_token_cleanup: credential cleanup; reached from the lifespan loop
     # oauth_cleanup_loop.oauth_token_cleanup_loop (#999), not add_job.
     "mcp_oauth_tokens",
+    "mcp_oauth_rotated_tokens",  # same cleanup: digests of exchanged tokens (#1618)
     "prompt_log",
     "session_revocations",
     # dashboard_access_log_retention: maintainer decision 2026-11-16 (#868): access log
