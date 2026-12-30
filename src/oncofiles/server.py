@@ -12917,6 +12917,7 @@ async def oauth_callback(request: Request) -> JSONResponse:
 
 from oncofiles.tools import (  # noqa: E402
     activity,
+    admin_extract,
     agent_state,
     analysis,
     clinical,
@@ -12972,6 +12973,7 @@ integrations.register(mcp)
 outreach.register(mcp)
 exercises.register(mcp)
 exercise_extract.register(mcp)
+admin_extract.register(mcp)
 visit_brief.register(mcp)
 genetics.register(mcp)
 

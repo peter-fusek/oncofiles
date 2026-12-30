@@ -134,6 +134,7 @@ _TOOL_MODULES = (
     "care_workspace",
     "exercises",
     "exercise_extract",
+    "admin_extract",
     "visit_brief",
     "genetics",
     "exercise_videos",

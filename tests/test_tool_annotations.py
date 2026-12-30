@@ -36,6 +36,8 @@ SELF_MANAGED_MODULES = (
     "oncofiles.tools.exercises",
     # #1353: the operator exercise extraction tools set their own annotations.
     "oncofiles.tools.exercise_extract",
+    # #1674: the operator dry run of administrative events is read-only by registration.
+    "oncofiles.tools.admin_extract",
     # #1258: visit_brief registers with explicit read-only annotations.
     "oncofiles.tools.visit_brief",
     # #1408: the artifact registry tools set explicit read / write annotations.
