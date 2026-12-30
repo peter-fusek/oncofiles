@@ -21,7 +21,7 @@ from tests.test_1353_exercise_extract import _Ctx, _doc
 
 OTHER_UUID = "00000000-0000-4000-8000-000000016744"
 DOB = "2027-01-02"
-LEAVE, EXTENDED, BENEFIT, NOTHING = (p for p, _ in lx.EXAMPLES)
+LEAVE, EXTENDED, BENEFIT, DECISION, FIT, NOTHING = (p for p, _ in lx.EXAMPLES)
 ANSWERS = dict(lx.EXAMPLES)
 
 
@@ -128,6 +128,48 @@ def test_a_bad_answer_leaves_the_page_not_assessed():
     with local_only("test"):
         out = lx.extract_document([(1, LEAVE)], chat=broken)
     assert out["pages_not_assessed"] == [1] and out["items"] == []
+
+
+def test_dates_in_words_with_slashes_and_bold_text_are_read_as_printed():
+    page = ("## Rozhodnutie\nPri dočasnej pracovnej\nneschopnosti vzniknutej **3. mája 2031** "
+            "má nárok. Platí do 7/8/2031.")  # fmt: skip
+    raw = lx._item(kind="sick_leave", action="started", valid_from="3. mája 2031",
+                   valid_until="7/8/2031", date_lines=["Platí do 7/8/2031."],
+                   evidence="pracovnej neschopnosti vzniknutej 3. mája 2031")  # fmt: skip
+    item, dropped = _verify(raw, page)
+    assert (item["valid_from"], item["valid_until"]) == ("2031-05-03", "2031-08-07")
+    assert not dropped
+    # another day, an unknown word or a year of two digits is never read
+    for wrong in ("4. mája 2031", "3. hocičo 2031", "7/8/31"):
+        item, dropped = _verify({**raw, "valid_from": wrong}, page)
+        assert item["valid_from"] is None and sum(dropped.values()) == 1
+
+
+def test_a_decision_may_also_say_when_the_leave_began():
+    with local_only("test"):
+        out = lx.extract_document([(1, DECISION), (2, FIT)], birth_dates={DOB}, chat=model_chat)
+    expected = [*ANSWERS[DECISION][lx.KIND], *ANSWERS[FIT][lx.KIND]]
+    assert out["dropped"] == {} and len(out["items"]) == len(expected)
+    for item, raw in zip(out["items"], expected, strict=True):
+        assert (item["kind"], item["action"]) == (raw["kind"], raw["action"])
+        assert {f for f in lx.DATE_FIELDS if item[f]} == {f for f in lx.DATE_FIELDS if raw[f]}
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+def test_an_answer_that_is_no_json_is_asked_for_once_more(recovers):
+    seen = []
+
+    def chat(system, user, info=None, **kw):
+        seen.append(user)
+        good = model_chat(system, user, info, **kw)
+        return '{"events": [{"kind": ' if len(seen) == 1 or not recovers else good
+
+    with local_only("test"):
+        out = lx.extract_document([(1, FIT)], chat=chat)
+    assert len(seen) == lx.ANSWER_ATTEMPTS
+    assert out["pages_not_assessed"] == ([] if recovers else [1])
+    assert out["error_kinds"] == ({} if recovers else {"json_decode": 1})
+    assert len(out["items"]) == int(recovers)
 
 
 # ── the tool ─────────────────────────────────────────────────────────────

@@ -23,6 +23,7 @@ Bump ``EXTRACTOR_VERSION`` on ANY change to the prompt or the schema.
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from collections.abc import Callable
 
@@ -30,16 +31,22 @@ from oncofiles import admin_events, cloud_guard
 from oncofiles.curated import llm_extract as lx
 from oncofiles.curated import llm_extract_call as xcall
 from oncofiles.curated import verifier as vf
+from oncofiles.curated.classify import _month_number
 from oncofiles.curated.llm_extract import _text
 from oncofiles.curated.llm_extract_call import AnswerError, PageResult
 from oncofiles.curated.ocr_markers import strip_charts_pages
 
-EXTRACTOR_VERSION = "llm-admin-v1"
+# v2: the page goes to the model without markdown emphasis; a date printed with
+# a month name or slashes is checked like its dotted form; an answer that is no
+# JSON is asked for once more; rule 7 and two worked examples (a decision that
+# also states when the leave began, a form saying "fit for work from").
+EXTRACTOR_VERSION = "llm-admin-v2"
 CALLER = "extract_admin"
 KIND = "events"
 DATE_FIELDS = admin_events.DATE_FIELDS
 FIELDS = ("kind", "action", *DATE_FIELDS, "issued_by", "evidence", "date_lines")
 MAX_DATE_LINES = 4
+ANSWER_ATTEMPTS = 2  # an answer that is no JSON is asked for once more
 
 
 def _schema() -> dict:
@@ -102,6 +109,26 @@ EXAMPLES: tuple[tuple[str, dict], ...] = (
         )]},
     ),
     (
+        "Rozhodnutie č. 7\nLipová 9. mája 2031\n"
+        "Pri dočasnej pracovnej neschopnosti vzniknutej 3. mája 2031 má poistenka nárok\n"
+        "na nemocenské od 17. mája 2031.",
+        {KIND: [
+            _item(kind="benefit_decision", action="decided", event_date="9. mája 2031",
+                  valid_from="17. mája 2031", evidence="nárok na nemocenské od 17. mája 2031",
+                  date_lines=["Lipová 9. mája 2031"]),
+            _item(kind="sick_leave", action="started", valid_from="3. mája 2031",
+                  evidence="dočasnej pracovnej neschopnosti vzniknutej 3. mája 2031"),
+        ]},
+    ),
+    (
+        "Hlásenie o skončení dočasnej pracovnej neschopnosti\n"
+        "Schopná práce od: 21.05.2031. Dôvod: choroba.",
+        {KIND: [_item(
+            kind="sick_leave", action="ended", event_date="21.05.2031",
+            evidence="Schopná práce od: 21.05.2031",
+        )]},
+    ),
+    (
         "Pacient poučený o liečbe, ďalšia kontrola 3.6.2031. PN netreba.",
         {KIND: []},
     ),
@@ -130,6 +157,9 @@ is not printed is null: never compute, complete or guess one.
 printed lines, copied word for word, of dates that are not inside the evidence.
 5. issued_by is the doctor or office printed as the issuer, else null.
 6. Never copy a diagnosis, a personal number or an address into any field.
+7. One page may state several events: a decision about a benefit that also says when the \
+sick leave began gives both. "Fit for work from <day>" is sick_leave, ended, with that day as \
+event_date. The expiry of an insurance card is no event.
 """
 
 
@@ -173,22 +203,46 @@ def normalize_item(raw) -> tuple[dict | None, str | None]:
     return item, None
 
 
+_EMPHASIS = re.compile(r"\*\*|__")
+_NAMED_DAY = re.compile(r"(?<![\d.])(\d{1,2})\.\s*([^\W\d_]{3,12})\s+(\d{4})(?!\d)")
+_SLASH_DAY = re.compile(r"(?<![\d/])(\d{1,2})/(\d{1,2})/(\d{4})(?![\d/])")
+
+
+def plain(text: str | None) -> str:
+    """``text`` without markdown emphasis (``**`` carries no printed text)."""
+    return _EMPHASIS.sub("", text or "")
+
+
+def dotted(text: str | None) -> str:
+    """``plain`` with every full day in one spelling: "3. mája 2031" and
+    "3/5/2031" read "3.5.2031". Used for checks only, on the page and on the
+    quote alike; nothing is completed or guessed."""
+
+    def named(m: re.Match) -> str:
+        month = _month_number(m.group(2))
+        return f"{m.group(1)}.{month}.{m.group(3)}" if month else m.group(0)
+
+    return _SLASH_DAY.sub(r"\1.\2.\3", _NAMED_DAY.sub(named, plain(text)))
+
+
 def verify_item(cand: dict, page_text: str, birth_dates=()) -> tuple[dict | None, Counter]:
     """(verified item or None, what was dropped and why). Dates come out as
     ISO days; ``None`` where nothing was printed or a check failed."""
     dropped: Counter = Counter()
-    if not vf.evidence_match(cand["evidence"], page_text, kv=True):
+    page_text = dotted(page_text)
+    if not vf.evidence_match(dotted(cand["evidence"]), page_text, kv=True):
         dropped["item:evidence_not_on_page"] += 1
         return None, dropped
-    printed = [cand["evidence"]]
-    printed += [x for x in cand["date_lines"] if vf.evidence_match(x, page_text, kv=True)]
+    printed = [dotted(cand["evidence"])]
+    printed += [x for x in map(dotted, cand["date_lines"])
+                if vf.evidence_match(x, page_text, kv=True)]  # fmt: skip
     births = vf._birth_isos(birth_dates)
     item = {**cand, "issued_by": None}
     for name in DATE_FIELDS:
         item[name] = None
         if not cand[name]:
             continue
-        day = (vf.parse_printed_date(cand[name]) or "")[:10]
+        day = (vf.parse_printed_date(dotted(cand[name])) or "")[:10]
         if not day:
             why = "unparsed"
         elif day in births:
@@ -231,12 +285,19 @@ def extract_page(
     res = PageResult(page_number=page_number)
     if not (text or "").strip():
         return res
-    parts = xcall.call_page(
-        res, text=text, system=SYSTEM_PROMPT,
-        response_format=RESPONSE_FORMAT if config.LLM_CLINICAL_STRUCTURED_OUTPUT else None,
-        parse_content=parse_answer, parse_reasoning=parse_reasoning_channel,
-        cfg=cfg or xcall.settings(), chat=chat, label="admin extract", caller=CALLER,
-    )  # fmt: skip
+    spent = 0.0
+    for _ in range(ANSWER_ATTEMPTS):  # sampling is not greedy: a second answer may be JSON
+        res = PageResult(page_number=page_number)
+        parts = xcall.call_page(
+            res, text=plain(text), system=SYSTEM_PROMPT,
+            response_format=RESPONSE_FORMAT if config.LLM_CLINICAL_STRUCTURED_OUTPUT else None,
+            parse_content=parse_answer, parse_reasoning=parse_reasoning_channel,
+            cfg=cfg or xcall.settings(), chat=chat, label="admin extract", caller=CALLER,
+        )  # fmt: skip
+        spent += res.seconds
+        if res.error_kind != "json_decode":
+            break
+    res.seconds = spent
     for part in parts or []:
         for raw in part.parsed[KIND]:
             cand, why = normalize_item(raw)
