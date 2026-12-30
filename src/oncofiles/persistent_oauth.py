@@ -44,7 +44,7 @@ from mcp.server.auth.provider import (
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import AnyHttpUrl
 
-from oncofiles import oauth_cleanup_sql, oauth_client_sql
+from oncofiles import oauth_cleanup_sql, oauth_client_sql, refresh_reuse
 from oncofiles.constants import NO_PATIENT_ACCESS_SENTINEL
 
 if TYPE_CHECKING:
@@ -94,6 +94,8 @@ EXPIRED_TOKEN_GRACE_S = oauth_cleanup_sql.EXPIRED_TOKEN_GRACE_S
 # conditional UPDATE), so a busy connector costs one write an hour, not one
 # per tool call.
 LAST_USED_INTERVAL_S = 3600
+# #1618: how long one sign-in of an assistant can be refreshed.
+GRANT_MAX_AGE_DAYS = 365
 _LAST_USED_CAP = 10_000
 _last_used_touch: OrderedDict[str, float] = OrderedDict()
 
@@ -162,6 +164,11 @@ async def delete_expired_oauth_tokens(db: Database, *, now: datetime | None = No
         (cutoff,),
     ) as cursor:
         deleted = cursor.rowcount
+    async with db.db.execute(
+        f"DELETE FROM mcp_oauth_rotated_tokens WHERE {oauth_cleanup_sql.ROTATED_WHERE}",
+        (oauth_cleanup_sql.rotated_cutoff(now or datetime.now(UTC)),),
+    ) as cursor:
+        deleted += cursor.rowcount
     await db.db.commit()
     return deleted
 
@@ -1050,6 +1057,10 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
     ) -> RefreshToken | None:
         key = token_digest(refresh_token)
         token_obj = self.refresh_tokens.get(key)
+        if token_obj is None and self._db and client.client_id:
+            await refresh_reuse.check(
+                self._db, digest=key, client_id=client.client_id, provider=self
+            )
         if token_obj is None or token_obj.client_id != client.client_id:
             return None
         if token_obj.expires_at is not None and token_obj.expires_at < time.time():
@@ -1354,6 +1365,14 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
             notice_sent_at=old_row.get("notice_sent_at"),
         )
 
+        # #1618: an assistant signs in again a year after it was connected,
+        # however often it refreshes (maintainer decision 2026-12-30).
+        if old_row and grant.granted_at < iso_now(time.time() - GRANT_MAX_AGE_DAYS * 86400):
+            self._revoke_internal(refresh_token_str=old_refresh)
+            await self._delete_tokens(old_access, old_refresh)
+            logger.info("MCP OAuth refresh refused: code=grant_max_age")
+            raise TokenError("invalid_grant", "This connection is a year old. Connect again.")
+
         # Rotation: the old pair is revoked when the new pair is issued.
         self._revoke_internal(refresh_token_str=old_refresh)
         result = self._issue_token_pair(client.client_id, scopes)
@@ -1369,6 +1388,12 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
             user_sub_hash=old_sub_hash if old_email else None,
             grant=grant,
         )
+        if self._db and old_row:
+            await refresh_reuse.note_exchanged(
+                self._db,
+                digest=old_refresh,
+                grant_uuid=grant.grant_uuid,
+            )
         await self._delete_tokens(old_access, old_refresh)
         # #1557: a revoke that landed between the read above and this write
         # marked the OLD rows (kept: revoked rows are never deleted here) or,

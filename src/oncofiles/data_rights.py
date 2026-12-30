@@ -293,6 +293,7 @@ NOT_PATIENT_DATA: dict[str, str] = {
     "fact_code_composites": "learned composite readings (#1582): folded names, no patient value",
     "mcp_oauth_clients": "registered MCP OAuth apps",
     "mcp_oauth_tokens": "MCP connector tokens of a Google account, not of a patient",
+    "mcp_oauth_rotated_tokens": "digests of exchanged refresh tokens (credential, #1618)",
     "mcp_oauth_revocations": "revoked MCP grants / accounts (credential state, #1557)",
     "newsletter_subscribers": "waitlist addresses, per e-mail, not per patient",
     "llm_usage_system_daily": "local-model call counts that belong to no patient (#1423)",
