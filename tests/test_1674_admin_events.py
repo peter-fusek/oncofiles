@@ -198,13 +198,13 @@ async def test_the_read_tools_show_it_to_the_caregiver_only(hdb, monkeypatch):  
         assert "administrative" not in json.loads(await tool(ctx))
 
 
-def test_what_needs_attention():
+def test_what_the_visit_brief_shows():
     today = date(2027, 7, 1)
-    base = {"state": "active", "missing": [], "valid_until": "2027-07-10"}
-    assert ae.needs_attention(base, today)
-    assert not ae.needs_attention(base | {"valid_until": "2027-09-10"}, today)
-    assert ae.needs_attention(base | {"valid_until": "2027-09-10", "missing": ["x"]}, today)
-    assert not ae.needs_attention(base | {"state": "ended", "missing": ["x"]}, today)
+    for state, until, shown in (
+        ("active", "2027-09-10", True), ("end_unknown", None, True), ("ended", "2027-06-30", False),
+        ("end_passed", "2027-06-20", True), ("end_passed", "2027-05-20", False),
+    ):  # fmt: skip
+        assert ae.worth_showing({"state": state, "valid_until": until}, today) is shown
 
 
 async def test_export_opens_the_text_and_hides_the_hashes(hdb):  # noqa: F811

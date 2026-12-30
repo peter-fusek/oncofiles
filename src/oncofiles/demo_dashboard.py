@@ -1051,6 +1051,7 @@ def _brief_label(category: str) -> dict:
 def _visit_brief_demo() -> dict:
     """The demo twin of GET /api/visit-brief (see the block comment above)."""
     from oncofiles.demo_data import showcase
+    from oncofiles.fact_labels import verification_label
     from oncofiles.tools.visit_brief import NOTE, NOTE_SK
 
     docs_by_cat: dict[str, list[dict]] = {}
@@ -1163,6 +1164,25 @@ def _visit_brief_demo() -> dict:
         },  # fmt: skip
         "needs_review": {"items": [], "count": 0, "omitted": 0},
         "my_questions": questions,
+        "administrative": [  # #1674, invented
+            {
+                "kind": "sick_leave",
+                "label": {"sk": "Práceneschopnosť (PN)", "en": "Sick leave"},
+                "state": "active",
+                "valid_from": None,
+                "valid_until": "2027-04-16",
+                "missing": ["valid_from"],
+                "last_action": "extended",
+                "last_event_date": "2027-03-19",
+                "issued_by": "MUDr. Vzorová",
+                "document_form": "electronic",
+                "source": "said",
+                "source_document_id": None,
+                "verification": "unverified",
+                "verification_label": verification_label("unverified", "assistant:claude"),
+                "event_ids": ["7e1f0c52-2b6d-4a83-9c14-6f5e4d3c2b1a"],
+            }
+        ],
         "unverified_items": unverified,
         "note": NOTE,
         "note_sk": NOTE_SK,

@@ -46,7 +46,7 @@ END_PASSED, END_UNKNOWN = "end_passed", "end_unknown"
 ISSUED_BY_MAX = 80
 MAX_PER_DAY = 50
 MAX_AHEAD = timedelta(days=366 * 10)
-ENDS_SOON_DAYS = 14
+END_PASSED_DAYS = 30
 _RANK = {"started": 0, "decided": 0, "extended": 1, "ended": 2}
 _REQUIRED = ("external_id", "kind", "name_as_said", "said_span", "action")
 _OPTIONAL = ("when_as_said", "when_iso", "valid_from", "valid_until", "issued_by", "document_form")
@@ -425,13 +425,12 @@ async def current(db, patient_id: str, today: date | None = None) -> list[dict]:
     return out
 
 
-def needs_attention(item: dict, today: date) -> bool:
-    """A running period that ends soon, or one with an unknown date."""
-    if item["state"] == ENDED:
-        return False
-    soon = (today + timedelta(days=ENDS_SOON_DAYS)).isoformat()
-    until = item["valid_until"]
-    return bool(item["missing"]) or bool(until and today.isoformat() <= until <= soon)
+def worth_showing(item: dict, today: date) -> bool:
+    """For the visit brief: everything still running, and a period whose paper
+    ran out lately (an ended one, or an old one, is history)."""
+    if item["state"] == END_PASSED:
+        return item["valid_until"] >= (today - timedelta(days=END_PASSED_DAYS)).isoformat()
+    return item["state"] != ENDED
 
 
 def may_see(patient_id: str) -> bool:

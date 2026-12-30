@@ -9232,6 +9232,36 @@
       return sec;
     }
 
+    // #1674: a sick leave or another administrative period, dates as said; an
+    // unknown date is named, a passed end is not called an end
+    function briefAdmin(data) {
+      var items = data.administrative || [];
+      if (!items.length) return null;
+      var sec = briefSection('Úradné veci', 'Administrative matters');
+      var ul = document.createElement('ul');
+      ul.className = 'brief-list';
+      items.forEach(function (it) {
+        var li = document.createElement('li');
+        var label = it.label || {};
+        var from = briefDay(it.valid_from);
+        var until = briefDay(it.valid_until);
+        var missing = it.missing || [];
+        var passed = it.state === 'end_passed';
+        var sk = [], en = [];
+        if (it.valid_from) { sk.push('od ' + from[0]); en.push('from ' + from[1]); }
+        else if (missing.indexOf('valid_from') >= 0) { sk.push('začiatok nepoznáme'); en.push('start date unknown'); }
+        if (it.valid_until) {
+          sk.push((passed ? 'platnosť uplynula ' : 'do ') + until[0]);
+          en.push((passed ? 'validity ran out on ' : 'until ') + until[1]);
+        } else if (missing.indexOf('valid_until') >= 0) { sk.push('koniec nepoznáme'); en.push('end date unknown'); }
+        if (it.verification === 'unverified') { sk.push('neoverené'); en.push('not verified'); }
+        setI18n(li, [(label.sk || '') + ':', sk.join(', ')].join(' '), [(label.en || '') + ':', en.join(', ')].join(' '));
+        ul.appendChild(li);
+      });
+      sec.appendChild(ul);
+      return sec;
+    }
+
     function briefQuestions(data) {
       var sec = briefSection('Moje otázky', 'My questions');
       var qs = data.my_questions || [];
@@ -9284,7 +9314,7 @@
       body.appendChild(briefPrintHead(data));
       body.appendChild(briefWindowLine(data));
       // #1645 U-057: values first, the documents after them
-      [briefLabs, briefImaging, briefPlanned, briefReview, briefDocuments, briefQuestions].forEach(function (fn) {
+      [briefLabs, briefImaging, briefPlanned, briefAdmin, briefReview, briefDocuments, briefQuestions].forEach(function (fn) {
         var sec = fn(data);
         if (sec) body.appendChild(sec);
       });
