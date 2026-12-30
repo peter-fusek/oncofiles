@@ -4,6 +4,7 @@ assisted tool call at a time per record and a daily number of model calls."""
 from __future__ import annotations
 
 import asyncio
+import threading
 
 import pytest
 
@@ -66,6 +67,37 @@ async def test_a_failed_or_cancelled_turn_gives_its_place_back_and_still_counts(
     monkeypatch.setattr(chat_split, "_used_day", "2027-01-01")  # another day
     with chat_split.assist_turn("a") as tomorrow:
         assert tomorrow.take()
+
+
+async def test_a_cancelled_call_keeps_its_record_busy_until_the_model_is_done(monkeypatch):
+    started, release = threading.Event(), threading.Event()
+
+    def slow(*_args, **_kw):
+        started.set()
+        release.wait(5)
+        return "{}"
+
+    monkeypatch.setattr(llm, "chat", slow)
+
+    async def request():
+        with chat_split.assist_turn("a") as turn:
+            assert turn.take()
+            await chat_split._ask("s", "u")
+
+    task = asyncio.create_task(request())
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        with chat_split.assist_turn("a") as again, chat_split.assist_turn("b") as other:
+            assert not again.take() and other.take()
+    finally:
+        release.set()
+    await asyncio.gather(*chat_split._running)
+    await asyncio.sleep(0)
+    with chat_split.assist_turn("a") as later:
+        assert later.take()
 
 
 def test_one_tool_call_keeps_its_own_limit():

@@ -86,6 +86,7 @@ import re
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 
 from oncofiles.chat_tidy import Composite, composite_from_codes, name_key
@@ -150,7 +151,10 @@ def enabled() -> bool:
     return os.environ.get(SWITCH_ENV, "") == "true"
 
 
-_busy: set[str] = set()  # records with an assisted tool call running
+# record → its running assisted tool call plus its model calls still running
+_busy: Counter[str] = Counter()
+_running: set[asyncio.Task] = set()  # keeps a call alive after its caller left
+_record: ContextVar[str | None] = ContextVar("health_facts_assist_record", default=None)
 _used: Counter[str] = Counter()  # record → model calls on ``_used_day``
 _used_day = ""
 
@@ -179,7 +183,7 @@ def assist_turn(record: str) -> Iterator[AssistTurn]:
     if day != _used_day:
         _used.clear()
         _used_day = day
-    if record in _busy:
+    if _busy[record]:
         logger.info("health_facts_assist: skipped code=busy")
         yield AssistTurn(0)
         return
@@ -187,11 +191,13 @@ def assist_turn(record: str) -> Iterator[AssistTurn]:
     if not left:
         logger.info("health_facts_assist: skipped code=daily_limit")
     turn = AssistTurn(min(MAX_CALLS_PER_REQUEST, left))
-    _busy.add(record)
+    _busy[record] += 1
+    token = _record.set(record)
     try:
         yield turn
     finally:
-        _busy.discard(record)
+        _record.reset(token)
+        _busy[record] -= 1
         _used[record] += turn.calls
 
 
@@ -336,9 +342,29 @@ def model_alias() -> str | None:
         return None
 
 
+async def _call(system: str, user: str) -> str:
+    """The model call in a worker thread. A thread cannot be cancelled, so when
+    the caller goes away its record stays busy until the call has ended."""
+    record = _record.get()
+    task = asyncio.create_task(asyncio.to_thread(ask_model, system, user))
+    _running.add(task)
+    if record is not None:
+        _busy[record] += 1
+
+    def ended(done: asyncio.Task) -> None:
+        _running.discard(done)
+        if record is not None:
+            _busy[record] -= 1
+        if not done.cancelled():
+            done.exception()  # read here: the caller may be gone
+
+    task.add_done_callback(ended)
+    return await asyncio.shield(task)
+
+
 async def _ask(system: str, user: str) -> list[dict] | None:
     try:
-        text = await asyncio.to_thread(ask_model, system, user)
+        text = await _call(system, user)
     except Exception as exc:  # noqa: BLE001 - model down = today's refusal
         logger.info("health_facts_assist: model_error type=%s", type(exc).__name__)
         return None
