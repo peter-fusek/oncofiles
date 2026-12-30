@@ -24,7 +24,14 @@ from mcp.server.auth.provider import AuthorizationParams, TokenError
 from mcp.shared.auth import OAuthClientInformationFull
 from starlette.requests import Request
 
-from oncofiles import account_prefs, connected_assistants, patient_erasure, persistent_oauth, server
+from oncofiles import (
+    account_prefs,
+    connected_assistants,
+    mailer,
+    patient_erasure,
+    persistent_oauth,
+    server,
+)
 from oncofiles.persistent_oauth import (
     PersistentOAuthProvider,
     _binding_for_code,
@@ -636,6 +643,21 @@ async def test_one_notice_per_grant_in_the_accounts_language(db, provider, smtp,
         for secret in (tok.access_token, tok.refresh_token, token_digest(tok.access_token)):
             assert secret not in blob
     assert all(r["notice_sent_at"] for r in await _rows(db))
+
+
+async def test_one_flooded_account_never_holds_back_the_notices_of_others(
+    db, provider, smtp, monkeypatch
+):
+    """#1618: more owed notices than a pass takes, all of an account over its
+    daily limit; another account's notice still goes out in that pass."""
+    monkeypatch.setenv("OAUTH_GRANT_NOTICE_ENABLED", "true")
+    monkeypatch.setattr(mailer, "SECURITY_PER_RECIPIENT", 1)
+    for n in range(4):
+        await _grant(provider, OWNER, challenge=f"flood-{n}")
+    await _grant(provider, OTHER, client_id=GPT, challenge="victim")
+    out = await connected_assistants.send_due_grant_notices(db, limit=2)
+    assert out == {"sent": 2, "failed": 0}
+    assert [m["To"] for m in _messages(smtp)] == [OWNER, OTHER]
 
 
 async def test_a_refused_send_is_retried_by_the_next_pass(db, provider, monkeypatch):

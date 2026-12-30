@@ -406,23 +406,33 @@ async def send_due_grant_notices(db, *, limit: int = NOTICE_BATCH) -> dict[str, 
     ``NOTICE_MAX_AGE_S`` that are bound to an account, not revoked and not yet
     announced. Rows from before migration 145 (no ``granted_at``) are never
     announced, and turning the flag on never mails old grants. Counts only."""
+    from oncofiles import mailer
+
     out = {"sent": 0, "failed": 0}
     if not notice_enabled():
         return out
     cutoff = iso_now(time.time() - NOTICE_MAX_AGE_S)
     try:
         async with db.db.execute(
-            "SELECT grant_uuid, MIN(granted_at) AS g FROM mcp_oauth_tokens "
+            "SELECT grant_uuid, MIN(granted_at) AS g, MIN(user_email) FROM mcp_oauth_tokens "
             "WHERE grant_uuid IS NOT NULL AND notice_sent_at IS NULL AND revoked_at IS NULL "
             "AND user_email IS NOT NULL AND granted_at IS NOT NULL AND granted_at >= ? "
-            "GROUP BY grant_uuid ORDER BY g LIMIT ?",
-            (cutoff, limit),
+            "GROUP BY grant_uuid ORDER BY g",
+            (cutoff,),
         ) as cursor:
-            due = [r[0] for r in await cursor.fetchall()]
+            owed = [(r[0], r[2]) for r in await cursor.fetchall()]
     except Exception as exc:  # noqa: BLE001 - next pass tries again
         logger.warning("connected assistants: notice scan failed (%s)", type(exc).__name__)
         return out
-    for grant_uuid in due:
+    tried = 0
+    for grant_uuid, address in owed:
+        if tried >= limit:
+            break
+        # #1618: an account that got its day's notices never takes a place of
+        # the pass, else its refused ones would hold back everybody else's
+        if mailer.security_notice_capped(address):
+            continue
+        tried += 1
         code = await send_grant_notice(db, grant_uuid)
         if code == "sent":
             out["sent"] += 1

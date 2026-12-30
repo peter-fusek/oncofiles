@@ -41,25 +41,39 @@ async def test_over_the_budget_only_operator_mails_go_out(smtp, monkeypatch, cap
     assert status["code"] == mailer.BUDGET_CODE
 
 
-async def test_account_notices_have_a_reserve_of_their_own(smtp, monkeypatch):
+async def test_account_notices_have_a_pool_of_their_own(smtp, monkeypatch):
     monkeypatch.setenv(mailer.BUDGET_ENV, "1")
-    monkeypatch.setattr(mailer, "ACCOUNT_RESERVE", 1)
+    monkeypatch.setattr(mailer, "ACCOUNT_BUDGET", 1)
     assert mailer.budget_status()["code"] is None
+    assert await _send("trial_ended")  # does not use up the general budget
     assert await _send()
-    assert not await _send()
-    assert await _send("inbound_quarantine")
-    assert not await _send("trial_ended")
+    assert not await _send() and not await _send("inbound_quarantine")
+
+
+async def test_nobody_can_use_up_the_notice_of_a_new_connection(smtp, monkeypatch):
+    """Every shared pool full, and one address flooded: another person still
+    learns that an assistant was connected to their account."""
+    monkeypatch.setenv(mailer.BUDGET_ENV, "1")
+    monkeypatch.setattr(mailer, "ACCOUNT_BUDGET", 1)
+    (security,) = mailer.SECURITY_KINDS
+    assert await _send() and await _send("inbound_quarantine")
+    flooded = ["Flood <Attacker@example.invalid>"]
+    for _ in range(mailer.SECURITY_PER_RECIPIENT):
+        assert await _send(security, flooded)
+    assert not await _send(security, ["attacker@example.invalid"])
+    assert await _send(security, ["victim@example.invalid"])
+    assert "example.invalid" not in repr(mailer._sent_at)
 
 
 def test_the_reserved_kinds_are_tags_the_app_sends():
     """A renamed tag would silently lose its reserve."""
     from oncofiles import connected_assistants, inbound_quarantine, lifecycle_mail, trial_funnel
 
-    assert connected_assistants.NOTICE_TAG in mailer.ACCOUNT_KINDS
+    assert {connected_assistants.NOTICE_TAG} == mailer.SECURITY_KINDS
     assert inbound_quarantine.QUARANTINE_MAIL_TAG in mailer.ACCOUNT_KINDS
     assert "reauth" in lifecycle_mail.KINDS
     assert '"trial_ended"' in Path(trial_funnel.__file__).read_text(encoding="utf-8")
-    assert len(mailer.ACCOUNT_KINDS) == 4
+    assert len(mailer.ACCOUNT_KINDS) == 3
 
 
 async def test_every_recipient_counts_and_the_window_rolls(smtp, monkeypatch):
@@ -72,10 +86,12 @@ async def test_every_recipient_counts_and_the_window_rolls(smtp, monkeypatch):
     assert await _send(to=["c@example.invalid", "d@example.invalid"])
 
 
-async def test_a_mail_the_relay_refused_still_counts(monkeypatch):
+async def test_retries_during_an_outage_use_nothing_up(monkeypatch):
     fake_smtp.install(monkeypatch, fail_with=OSError("synthetic"))
-    assert not await _send()
-    assert mailer.budget_status()["sent_24h"] == 1
+    for _ in range(mailer.SECURITY_PER_RECIPIENT + 1):
+        assert not await _send("oauth_grant_notice")
+    assert mailer.budget_status()["sent_24h"] == 0
+    assert not mailer.security_notice_capped(TO[0])
     mailer.reset_budget()
 
 
