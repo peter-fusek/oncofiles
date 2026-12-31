@@ -736,6 +736,7 @@
     .inbound-address, .share-field > span, .share-pre { min-width: 0; max-width: 100%; padding: var(--sp-2) var(--sp-3); background: var(--slate-100); border-radius: var(--r-ctl); color: var(--ink); font-weight: 500; overflow-wrap: anywhere; }
     .inbound-brand-note:empty { display: none; }
     .members-list { margin-top: var(--sp-2); }
+    .rule-text { flex-basis: 100%; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
     .members-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-4); padding: var(--sp-3) 0; }
     .members-email-cell { flex: 1 1 12rem; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
     .members-state, .members-times { font-size: var(--fs-meta); color: var(--ink-2); }

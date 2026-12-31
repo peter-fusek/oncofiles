@@ -241,6 +241,11 @@ async def agent_rules(
     patient's record (their stated preferences, stored as data). Ordered by
     section and order. Read-only.
 
+    ``rules`` holds the rules a person confirmed. A rule written through
+    ``agent_rules_upsert`` / ``agent_rules_import`` is only proposed until the
+    caregiver confirms it on the dashboard; the caregiver's own connection
+    sees those under ``proposed`` (with ``proposed_note``), nobody else does.
+
     Args:
         include_archived: Also list archived rules (with their reason).
         patient_slug: The patient (required for an admin caller).
@@ -251,7 +256,28 @@ async def agent_rules(
         area="agent_rules", patient_id=pid,
         statuses=None if include_archived else ("active",), limit=rules.LIST_MAX,
     )  # fmt: skip
-    return _out({"rules": [rules.rule_view(r) for r in rows], "count": len(rows)})
+    return _out(rules_answer(rows, caregiver=_caregiver_view(pid)))
+
+
+def _caregiver_view(pid: str) -> bool:
+    """Proposed rules are shown only to the caregiver's own connection: never
+    to a viewer of this patient or a read-only builder key."""
+    from oncofiles.persistent_oauth import builder_key_for_caller, viewer_grants_for_caller
+
+    return pid not in viewer_grants_for_caller() and builder_key_for_caller() is None
+
+
+def rules_answer(rows: list[dict], *, caregiver: bool) -> dict:
+    """``rules`` = the rules in force (confirmed by a person; archived ones when
+    asked for). ``proposed`` (caregiver only) = active rules an assistant wrote
+    that nobody confirmed yet."""
+    proposed = [r for r in rows if r.get("status") == "active" and not rules.rule_confirmed(r)]
+    kept = [r for r in rows if r not in proposed]
+    out: dict = {"rules": [rules.rule_view(r) for r in kept], "count": len(kept)}
+    if caregiver and proposed:
+        out["proposed"] = [rules.rule_view(r) for r in proposed]
+        out["proposed_note"] = rules.PROPOSED_NOTE
+    return out
 
 
 async def agent_rules_upsert(
@@ -269,6 +295,10 @@ async def agent_rules_upsert(
     and nothing changes. Only the fields present in ``item`` change; ``null``
     clears one. To retire a rule set ``status: "archived"`` with an
     ``archive_reason``; nothing is ever deleted.
+
+    A new rule, and a rule whose text, title, section or valid-from day
+    changed, is stored as proposed (``confirmed: false``): it counts as a
+    rule only after the caregiver confirms it on the dashboard.
 
     Args:
         item: external_id ([a-z0-9._-], 1-64, kept exactly as given), section,
@@ -295,7 +325,8 @@ async def agent_rules_import(
     whole import and nothing is written. Idempotent: an item whose
     ``external_id`` is already stored is skipped (change it with
     ``agent_rules_upsert``). ``dry_run`` (default) only reports what would
-    happen.
+    happen. Imported rules are stored as proposed until the caregiver confirms
+    them on the dashboard.
 
     Args:
         items: At most 500 rules, each as in ``agent_rules_upsert``'s item.

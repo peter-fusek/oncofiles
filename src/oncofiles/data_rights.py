@@ -337,6 +337,7 @@ _SECRET_EXACT = frozenset(
         "deleted_by",
         "changed_by",
         "decided_by",
+        "confirmed_by",
         # e-mail addresses of accounts (other caregivers, the Drive owner)
         "caregiver_email",
         "owner_email",

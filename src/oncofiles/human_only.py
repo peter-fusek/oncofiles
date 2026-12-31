@@ -157,6 +157,14 @@ HUMAN_ONLY: tuple[HumanOnlyAction, ...] = (
         live=False,  # off in production until the health facts switch is set
     ),
     HumanOnlyAction(
+        "confirm_assistant_rule",
+        "Confirm a rule an assistant wrote for itself",
+        "Potvrdiť pravidlo, ktoré si zapísal asistent",
+        DASHBOARD,
+        routes=("POST /api/agent-rules/decide",),
+        completers=(".care_confirm_rule",),
+    ),
+    HumanOnlyAction(
         "cell_change",
         "Move a patient between the demo and the real service",
         "Presunúť pacienta medzi ukážkou a skutočnou službou",

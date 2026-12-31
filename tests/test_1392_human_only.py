@@ -59,6 +59,7 @@ def test_the_issue_list_is_covered():
         "drive_disconnect",
         "erasure",
         "confirm_assistant_record",
+        "confirm_assistant_rule",
         "cell_change",
     }
     assert len(HUMAN_ONLY_BY_CODE) == len(HUMAN_ONLY)

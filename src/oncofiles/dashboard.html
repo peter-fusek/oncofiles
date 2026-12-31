@@ -169,6 +169,15 @@
  </details>
  <p id="hf-confirm-status" class="inbound-status" role="status" hidden></p>
  </section>
+ <!-- Rules an AI assistant wrote for itself, waiting for the caregiver; hidden while none, in an admin's read-only view and for a viewer -->
+ <section class="wait-card rules-card" id="rules-card" hidden aria-labelledby="rules-title">
+ <details class="wait-details" id="rules-details">
+ <summary><span class="state-mark attention" aria-hidden="true"></span><h3 id="rules-title" data-sk="Pravidlá od asistenta na potvrdenie" data-en="Assistant rules to confirm">Pravidlá od asistenta na potvrdenie</h3> <span class="wait-count" id="rules-count"></span></summary>
+ <p class="section-lead" data-sk="Tieto pravidlá zapísal váš AI asistent. Hovoria, ako má asistent s týmto záznamom pracovať. Kým ich nepotvrdíte, neplatia a iné rozhovory ich nedostanú. Ak pravidlo nepoznáte alebo s ním nesúhlasíte, zamietnite ho." data-en="Your AI assistant wrote these rules. They say how an assistant should work with this record. Until you confirm them they are not in force and other conversations do not get them. If you do not recognise a rule or do not agree with it, dismiss it.">Tieto pravidlá zapísal váš AI asistent. Hovoria, ako má asistent s týmto záznamom pracovať. Kým ich nepotvrdíte, neplatia a iné rozhovory ich nedostanú. Ak pravidlo nepoznáte alebo s ním nesúhlasíte, zamietnite ho.</p>
+ <div id="rules-list" class="members-list"></div>
+ </details>
+ <p id="rules-status" class="inbound-status" role="status" hidden></p>
+ </section>
  <!-- #1173: sharing offers for the signed-in account (accept / decline; hidden while none) -->
  <section class="wait-card" id="offers-card" hidden aria-labelledby="offers-title">
  <div class="section-head">

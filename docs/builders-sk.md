@@ -96,6 +96,7 @@ Tieto úkony menia, kto sa dostane k záznamom, alebo ich mažú. Žiadny nástr
 | Pripojiť priečinok na Google Drive | človek, prihlásený, v prehľade |
 | Odpojiť Google Drive | človek, prihlásený, v prehľade |
 | Vymazať údaje pacienta | správca služby, na žiadosť človeka |
+| Potvrdiť pravidlo, ktoré si zapísal asistent | človek, prihlásený, v prehľade |
 
 Nástroje, ktoré zapisujú, majú v zozname `read-only: no` a väčšina klientov sa pred nimi pýta. Záznam, ktorý pridá asistent, ostáva neoverený.
 
