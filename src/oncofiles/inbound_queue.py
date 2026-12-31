@@ -1,10 +1,11 @@
 """Durable queue of the Brevo inbound route (#952; table ``inbound_jobs``, migration 096).
 
-Why: ``POST /inbound/brevo`` answers 202 at once and Brevo never retries a
-202. Processing used to run in an in-memory task, so a deploy or restart in
-between lost the mail. Now the route calls :func:`enqueue` BEFORE it answers
-(an enqueue failure is a 500, so Brevo retries) and then :func:`kick`; the
-worker :func:`run_pending` does the processing.
+Why: ``POST /inbound/brevo`` answers 202 at once and Brevo never retries a 202
+(nor, as far as its documentation says, a 5xx; #1689). Processing used to run
+in an in-memory task, so a deploy or restart in between lost the mail. Now the
+route calls :func:`enqueue` BEFORE it answers (an enqueue failure is a 500; a
+mail the provider could not hand over is found by ``inbound_compare``) and
+then :func:`kick`; the worker :func:`run_pending` does the processing.
 
 Enqueue
 -------
@@ -215,7 +216,8 @@ RETRY_BASE_MIN = 2
 # Enqueue caps (#952 infra + security review), over open jobs (pending +
 # processing), counted per trust class. Trusted = caregiver From + auth pass
 # (``inbound_email.sender_refusal``). Over a trusted cap the Brevo route
-# answers 503 + Retry-After and writes nothing (Brevo retries later); only a
+# answers 503 + Retry-After and writes nothing (a later delivery is not
+# promised by the provider, see ``inbound_compare``); only a
 # counter moves.
 MAX_OPEN_JOBS_PER_TOKEN = 50
 MAX_OPEN_JOBS_TOTAL = 500

@@ -866,7 +866,12 @@ AUTH_REFUSAL_REASONS = (
 )
 
 
-ALERT_CODES = ("claimed_address_refusals_high", "bad_tokens_high")
+ALERT_CODES = (
+    "claimed_address_refusals_high",
+    "bad_tokens_high",
+    "inbound_undelivered",
+    "inbound_compare_incomplete",
+)
 
 
 def note_alert(code: str) -> None:

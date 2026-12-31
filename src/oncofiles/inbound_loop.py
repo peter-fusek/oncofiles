@@ -15,7 +15,10 @@ connection), in the ``local_only_task`` zone ``inbound_queue``:
 4. ``sharing.retry_deferred_mails``: #1173 invitation mails still owed
    (global per-address budget full or the relay refused), until expiry;
 5. ``connected_assistants.send_due_grant_notices``: #1557 "an assistant
-   connected" notices (only with ``OAUTH_GRANT_NOTICE_ENABLED``).
+   connected" notices (only with ``OAUTH_GRANT_NOTICE_ENABLED``);
+6. ``inbound_compare.run_if_due``: once an hour, outside the semaphore, the
+   provider's list of received mails (#1689, only with
+   ``INBOUND_COMPARE_ENABLED``).
 
 It was an APScheduler job, which never starts in production
 (``SYNC_ENABLED=false``, #784), so none of the above ran there except through
@@ -64,6 +67,11 @@ def summarize(c: dict[str, int]) -> dict[str, int]:
         out["invitation_mails_retried"] = c["sharing_retry_sent"]
     if c.get("grant_notice_sent"):  # #1557, only when a mail went
         out["grant_notices_sent"] = c["grant_notice_sent"]
+    keys = ("checked", "failed", "delivered", "undelivered", "list_cut", "waiting", "unread",
+            "unreadable")  # fmt: skip
+    for key in keys:  # #1689, only on a check
+        if c.get(f"compare_{key}"):
+            out[f"compare_{key}"] = c[f"compare_{key}"]
     return out
 
 
@@ -88,7 +96,12 @@ async def inbound_iteration(db, semaphore: asyncio.Semaphore):
         for key, value in (await connected_assistants.send_due_grant_notices(db)).items():
             if value:
                 counts[f"grant_notice_{key}"] += value
-        return counts
+    # #1689: asks the provider, so it runs without the DB semaphore
+    from oncofiles import inbound_compare
+
+    for key, value in (await inbound_compare.run_if_due(db, semaphore)).items():
+        counts[f"compare_{key}"] += value
+    return counts
 
 
 async def inbound_queue_loop(db, semaphore: asyncio.Semaphore, *, grace_s: float | None = None):
