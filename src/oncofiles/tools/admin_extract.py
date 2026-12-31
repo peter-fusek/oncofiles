@@ -246,12 +246,16 @@ async def _start(ctx: Context, document_ids, patient_slug, *, write: bool) -> st
         "caller_email_hash": caller_email_hash(_caller_email()),
         "documents": [{"document_id": d["id"], "category": d.get("category")} for d in docs],
     }  # fmt: skip
-    if write and (refusal := await _before_write(db, pid, job)):
-        if previous is not None:
+    ready = False
+    try:
+        if write and (refusal := await _before_write(db, pid, job)):
+            return json.dumps(refusal)
+        ready = True
+    finally:  # refused, failed or cancelled: the slot is free again
+        if not ready and previous is not None:
             cur._reocr_jobs[pid] = previous
-        else:
+        elif not ready:
             cur._reocr_jobs.pop(pid, None)
-        return json.dumps(refusal)
     # the task copies this context: the WHOLE job is local-only
     with local_only("curated admin extraction"), llm_usage.patient_scope(pid):
         job["task"] = asyncio.create_task(_admin_job(db, pid, docs, skipped, write=write))

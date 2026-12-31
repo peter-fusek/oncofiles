@@ -150,10 +150,33 @@ def effect(rows: list[dict], item: dict, today: date) -> dict | None:
 # ── the card ───────────────────────────────────────────────────────────────
 
 
-async def pending(db, patient_id: str) -> list[dict]:
-    """The undecided suggestions as items of the confirmation card. One whose
-    documents are all gone (deleted, or never this patient's) is left out."""
+async def _live_documents(db, patient_id: str, rows: list[dict]) -> dict:
     from oncofiles import source_refs
+
+    ids = sorted({s["document_id"] for r in rows for s in sources_of(r)})
+    return await source_refs.document_rows(db, patient_id, ids)
+
+
+def _open(row: dict, live: dict, stored: list[dict]) -> list[dict]:
+    """The row's documents that still exist; none = nothing to decide on, also
+    when the record holds the event already."""
+    from oncofiles.curated.llm_extract_admin import compare
+
+    if compare(row, stored) == "matches":
+        return []
+    return [s for s in sources_of(row) if s["document_id"] in live]
+
+
+async def still_offered(db, patient_id: str, row: dict) -> bool:
+    """Is this suggestion one the card would show now?"""
+    stored = await db.admin_event_rows(patient_id=patient_id)
+    return bool(_open(row, await _live_documents(db, patient_id, [row]), stored))
+
+
+async def pending(db, patient_id: str) -> list[dict]:
+    """The undecided suggestions as items of the confirmation card. Left out:
+    one whose documents are all gone, and one whose event reached the record
+    another way meanwhile (:func:`_open`)."""
     from oncofiles.chat import clock
 
     rows = await db.open_admin_suggestions(patient_id=patient_id)
@@ -161,12 +184,10 @@ async def pending(db, patient_id: str) -> list[dict]:
         return []
     today = date.fromisoformat(clock.today())
     stored = await db.admin_event_rows(patient_id=patient_id)
-    ids = sorted({s["document_id"] for r in rows for s in sources_of(r)})
-    live = await source_refs.document_rows(db, patient_id, ids)
+    live = await _live_documents(db, patient_id, rows)
     out = []
     for row in rows:
-        sources = [s for s in sources_of(row) if s["document_id"] in live]
-        if sources:
+        if sources := _open(row, live, stored):
             out.append(_card_item(row, patient_id, sources, effect(stored, row, today)))
     return out
 
@@ -201,22 +222,36 @@ async def review(
     db, *, patient_id: str, row: dict, action: str, dates: dict | None, agent: str
 ) -> bool:
     """The person's decision on the version they saw. Confirm and correct write
-    the event into the record; dismiss only closes the suggestion."""
+    the event into the record; dismiss only closes the suggestion. False = it
+    was decided, changed, or is no longer offered; nothing was written."""
+    async with ae._LOCK:  # one at a time with every other save of an event
+        return await _review(
+            db, patient_id=patient_id, row=row, action=action, dates=dates, agent=agent
+        )
+
+
+async def _review(db, *, patient_id: str, row: dict, action: str, dates, agent: str) -> bool:
     key = {"patient_id": patient_id, "suggestion_uuid": row["suggestion_uuid"],
            "expected_version": row["version"], "agent": agent}  # fmt: skip
     if action == "dismiss":
-        return await db.dismiss_admin_suggestion(**key)
+        return await db.decide_admin_suggestion(**key, event=None)
+    stored = await db.admin_event_rows(patient_id=patient_id)
+    sources = _open(row, await _live_documents(db, patient_id, [row]), stored)
+    if not sources:
+        return False
     corrected = dates if action == "correct" else None
     held = {k: row[k] for k in ("kind", "action", *ae.DATE_FIELDS)} | (corrected or {})
+    content = _content_hash(held)
+    if any(e["content_hash"] == content for e in stored):  # corrected to a known event
+        return False
     row_uuid = str(uuid.uuid4())
-    first = (sources_of(row) or [{}])[0]
     text = ae.open_text(row, patient_id) or {}
     event = {
         "event_uuid": row["suggestion_uuid"],
         "row_uuid": row_uuid,
         "grant_key_hash": _CREATED_BY,  # no connection saved it: no idempotency key
         "payload_hash": row["content_hash"],
-        "content_hash": _content_hash(held),
+        "content_hash": content,
         "kind": held["kind"],
         "action": held["action"],
         "event_date": held["event_date"],
@@ -224,8 +259,8 @@ async def review(
         "valid_until_date": held["valid_until"],
         "date_sources_json": "{}",
         "text_enc": ae._seal(text, patient_id, row_uuid),
-        "source_document_id": first.get("document_id"),
-        "page_number": first.get("page"),
+        "source_document_id": sources[0]["document_id"],
+        "page_number": sources[0].get("page"),
         "verification": "corrected" if corrected else "verified",
         "extracted_by": row["extracted_by"],
         "client_kind": "other",
@@ -235,4 +270,4 @@ async def review(
             json.dumps({k: row[k] for k in corrected}, sort_keys=True) if corrected else None
         ),
     }
-    return await db.accept_admin_suggestion(**key, event=event)
+    return await db.decide_admin_suggestion(**key, event=event)

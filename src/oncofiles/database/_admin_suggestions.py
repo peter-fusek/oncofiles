@@ -74,46 +74,43 @@ class AdminSuggestionsMixin(DatabaseBase):
         await self.db.commit()
         return cur.rowcount == 1
 
-    async def dismiss_admin_suggestion(
-        self, *, patient_id: str, suggestion_uuid: str, expected_version: int, agent: str
-    ) -> bool:
-        done = await self._decide(patient_id, suggestion_uuid, expected_version, agent, "dismissed")
-        await self.db.commit()
-        return done
+    async def decide_admin_suggestion(
+        self, *, patient_id: str, suggestion_uuid: str, expected_version: int, agent: str,
+        event: dict | None,
+    ) -> bool:  # fmt: skip
+        """Close an open suggestion in the version the person saw: ``event`` =
+        accepted, written into the record in the same transaction; None =
+        dismissed. False = decided or changed meanwhile, nothing written. The
+        event's ``event_uuid`` is the suggestion's (UNIQUE)."""
+        pid = require_patient_id(patient_id)
+        return await self.db._execute(
+            _decide_sync, self.db._conn, pid, suggestion_uuid, expected_version, agent, event
+        )
 
-    async def _decide(self, patient_id, suggestion_uuid, version, agent, state) -> bool:
-        cur = await self.db.execute(
+
+def _decide_sync(conn, pid, suggestion_uuid, version, agent, event) -> bool:
+    """One job on aiosqlite's worker thread (as in ``patient_erasure``): no
+    other coroutine's commit or rollback can fall between the two statements,
+    and no transaction stays open. An error undoes only this decision."""
+    conn.execute("SAVEPOINT admin_decision")
+    try:
+        done = conn.execute(
             f"UPDATE admin_event_suggestions SET state = ?, reviewed_by = ?, reviewed_at = {_NOW}, "
             f"version = version + 1, updated_at = {_NOW} WHERE patient_id = ? "
             "AND suggestion_uuid = ? AND version = ? AND state = 'open'",
-            (state, agent, patient_id, suggestion_uuid, version),
-        )
-        return cur.rowcount == 1
-
-    async def accept_admin_suggestion(
-        self, *, patient_id: str, suggestion_uuid: str, expected_version: int, agent: str,
-        event: dict,
-    ) -> bool:  # fmt: skip
-        """Write the confirmed event and close its suggestion, in one commit.
-        The event is written only while the suggestion is open in the version
-        the person saw; its ``event_uuid`` is the suggestion's (UNIQUE), so the
-        same suggestion can never give two events."""
-        pid = require_patient_id(patient_id)
-        marks = ", ".join("?" * len(_EVENT_COLUMNS))
-        try:
-            cur = await self.db.execute(
+            ("accepted" if event else "dismissed", agent, pid, suggestion_uuid, version),
+        ).rowcount == 1  # fmt: skip
+        if done and event:
+            conn.execute(
                 f"INSERT INTO admin_events (patient_id, status, version, "
-                f"{', '.join(_EVENT_COLUMNS)}) SELECT ?, 'active', 1, {marks} WHERE EXISTS "
-                "(SELECT 1 FROM admin_event_suggestions WHERE patient_id = ? "
-                "AND suggestion_uuid = ? AND version = ? AND state = 'open')",
-                (pid, *(event.get(c) for c in _EVENT_COLUMNS), pid, suggestion_uuid,
-                 expected_version),
-            )  # fmt: skip
-            if cur.rowcount != 1:  # decided or changed meanwhile: nothing written
-                return False
-            await self._decide(pid, suggestion_uuid, expected_version, agent, "accepted")
-            await self.db.commit()
-        except Exception:
-            await self.db.rollback()
-            raise
-        return True
+                f"{', '.join(_EVENT_COLUMNS)}) VALUES (?, 'active', 1, "
+                f"{', '.join('?' * len(_EVENT_COLUMNS))})",
+                (pid, *(event.get(c) for c in _EVENT_COLUMNS)),
+            )
+    except BaseException:
+        conn.execute("ROLLBACK TO admin_decision")
+        conn.execute("RELEASE admin_decision")
+        raise
+    conn.execute("RELEASE admin_decision")
+    conn.commit()
+    return done

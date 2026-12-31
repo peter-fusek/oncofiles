@@ -4,6 +4,7 @@ Every document, name and date is invented (2027 and later); the model is mocked.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import date
 
@@ -188,6 +189,11 @@ async def test_a_deleted_document_takes_its_suggestion_off_the_card(env, copies)
     await _extract(env, [9101], dry_run=False)
     await db.delete_document(9101, patient_id=A)
     assert (await card.pending(db, A))["items"] == []
+    async with db.db.execute("SELECT suggestion_uuid FROM admin_event_suggestions") as c:
+        ((sid,),) = await c.fetchall()
+    with pytest.raises(card.CardError) as err:
+        await _decide(db, sid, "confirm")
+    assert err.value.code == "not_found" and await _count(db, "admin_events") == 0
 
 
 @pytest.mark.parametrize("what", ["dob", "key", "copy"])
@@ -246,3 +252,87 @@ async def test_the_demo_item_has_the_shape_of_a_real_one(env, copies):  # noqa: 
     for key in (None, "admin", "document"):
         a, b = (twin, real) if key is None else (twin[key], real[key])
         assert set(a) == set(b)
+
+
+async def test_two_confirmations_at_once_store_one_event(env, copies):  # noqa: F811
+    db = env["db"]
+    await _extract(env, [9101], dry_run=False)
+    (item,) = (await card.pending(db, A))["items"]
+    seen = [
+        await card.prepare(db, A, statement_id=item["statement_id"], action="confirm",
+                           corrections=None, expected_version=1)
+        for _ in range(2)
+    ]  # fmt: skip
+    results = await asyncio.gather(
+        *(card.apply(db, A, p, agent="dashboard:synthetic") for p in seen), return_exceptions=True
+    )
+    assert sorted(type(r).__name__ for r in results) == ["CardError", "dict"]
+    assert next(r.code for r in results if isinstance(r, card.CardError)) == "conflict"
+    assert await _count(db, "admin_events") == 1
+
+    # the store itself, without the lock above it
+    row = await db.admin_suggestion_by_uuid(patient_id=A, suggestion_uuid=item["statement_id"])
+    key = {"patient_id": A, "suggestion_uuid": row["suggestion_uuid"], "agent": "dashboard:x"}
+    again = await asyncio.gather(
+        *(db.decide_admin_suggestion(**key, expected_version=1, event={"kind": "x"})
+          for _ in range(2))
+    )  # fmt: skip
+    assert again == [False, False] and not db.db.in_transaction
+
+
+async def test_a_failed_write_leaves_the_suggestion_open(env, copies):  # noqa: F811
+    db = env["db"]
+    await _extract(env, [9101], dry_run=False)
+    (item,) = (await card.pending(db, A))["items"]
+    with pytest.raises(Exception, match="constraint"):
+        await db.decide_admin_suggestion(
+            patient_id=A, suggestion_uuid=item["statement_id"], expected_version=1,
+            agent="dashboard:x", event={"kind": "not a kind"},
+        )  # fmt: skip
+    assert not db.db.in_transaction
+    assert [i["version"] for i in (await card.pending(db, A))["items"]] == [1]
+    await _decide(db, item["statement_id"], "confirm")
+    assert await _count(db, "admin_events") == 1
+
+
+async def test_an_event_saved_meanwhile_is_no_longer_offered(env, copies):  # noqa: F811
+    db = env["db"]
+    await _extract(env, [9101], dry_run=False)
+    (item,) = (await card.pending(db, A))["items"]
+    seen = await card.prepare(db, A, statement_id=item["statement_id"], action="confirm",
+                              corrections=None, expected_version=1)  # fmt: skip
+    value = {"external_id": "e-1", "kind": "sick_leave", "action": "started",
+             "document_form": None, "event_date": None, "valid_from": "2031-04-05",
+             "valid_until": "2031-04-19", "date_sources": {},
+             "text": {"name_as_said": "PN"}}  # fmt: skip
+    result, _ = await ae.save(db, patient_id=A, value=value, grant_key_hash="g",
+                              client_kind="claude", created_by="assistant:claude")  # fmt: skip
+    assert result == "stored"
+    items = (await card.pending(db, A))["items"]
+    assert [i.get("document") for i in items] == [None]  # only the one just said
+    with pytest.raises(card.CardError) as err:
+        await card.apply(db, A, seen, agent="dashboard:synthetic")
+    assert err.value.code == "conflict"
+    with pytest.raises(card.CardError) as err:
+        await _decide(db, item["statement_id"], "confirm")
+    assert err.value.code == "not_found" and await _count(db, "admin_events") == 1
+
+
+async def test_the_confirmed_event_names_a_document_that_exists(env, copies):  # noqa: F811
+    db = env["db"]
+    await _doc(db, 9104, A, LEAVE, category="admin")
+    await _extract(env, [9101, 9104], dry_run=False)
+    (item,) = (await card.pending(db, A))["items"]
+    await db.delete_document(9101, patient_id=A)
+    await _decide(db, item["statement_id"], "confirm")
+    assert (await db.admin_event_rows(patient_id=A))[0]["source_document_id"] == 9104
+
+
+async def test_a_cancelled_start_frees_the_patient(env, monkeypatch):  # noqa: F811
+    async def cancelled(db, pid, job):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(tool, "_before_write", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await tool.curated_admin_extract(env["ctx"], [9101], env["slug"], dry_run=False)
+    assert A not in cur._reocr_jobs

@@ -361,6 +361,8 @@ async def _prepare_admin(
         raise CardError("not_found", 404)
     if row["state"] != "open" if suggested else row["verification"] != "unverified":
         raise CardError("already_decided", 409)
+    if suggested and not await admin_suggestions.still_offered(db, patient_id, row):
+        raise CardError("not_found", 404)
     if expected_version is not None and row["version"] != expected_version:
         raise CardError("conflict", 409, current_version=row["version"])
     dates = None
