@@ -220,7 +220,7 @@ def test_curated_reason_code_helper_returns_only_reason_codes():
     assert all(a in REASONS for a in defaults)
     # the codes its callers pass through keep their name (infra greps them)
     # (since #1700 a refused start answers them as literals, the slot helper frees the slot)
-    assert {"no_birth_date", "pre_store_failed"} <= REASONS
+    assert {"no_birth_date", "pre_store_failed"} <= set(REASONS)
     text = path.read_text()
     assert '{"error": "no_birth_date"}' in text and '"error": "pre_store_failed"' in text
 
