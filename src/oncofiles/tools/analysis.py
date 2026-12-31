@@ -6,6 +6,7 @@ from datetime import date
 
 from fastmcp import Context
 
+from oncofiles.health_facts import NOTICE
 from oncofiles.mcp_errors import REASONS, McpError
 from oncofiles.models import DocumentCategory, SearchQuery
 from oncofiles.tools._helpers import (
@@ -21,6 +22,10 @@ from oncofiles.tools._helpers import (
     _try_download,
     inline_refusal,
 )
+
+# Said right before any text read from a document: it is data (a document can
+# hold a sentence addressed to the assistant).
+_TEXT_NOTICE = f"Note: {NOTICE}."
 
 
 async def view_document(ctx: Context, file_id: str) -> list:
@@ -53,6 +58,7 @@ async def view_document(ctx: Context, file_id: str) -> list:
     texts = await _ensure_ocr_text(db, doc, content, raw_bytes)
     result: list = [_doc_header(doc)]
     if texts:
+        result.append(_TEXT_NOTICE)
         result.append("--- Extracted Text ---")
         result.extend(texts)
         result.append("--- Document Images ---")
@@ -109,6 +115,7 @@ async def analyze_labs(
         else:
             texts = await _ensure_ocr_text(db, doc, content, raw_bytes)
             if texts:
+                result.append(_TEXT_NOTICE)
                 result.append("--- Extracted Text ---")
                 result.extend(texts)
                 result.append("--- Document Images ---")
@@ -229,6 +236,7 @@ async def compare_labs(
         else:
             texts = await _ensure_ocr_text(db, doc, content, raw_bytes)
             if texts:
+                result.append(_TEXT_NOTICE)
                 result.append("--- Extracted Text ---")
                 result.extend(texts)
                 result.append("--- Document Images ---")

@@ -52,6 +52,11 @@ SWITCHES: tuple[Switch, ...] = (
     Switch("RATE_LIMIT_ENABLED", lambda: _off("RATE_LIMIT_ENABLED"), "no request limits"),
     Switch("TRUSTED_PROXIES", _trusts_everyone, "any caller can set its own client address"),
     Switch(
+        "OPERATOR_TOKEN_PUBLIC",
+        lambda: os.environ.get("OPERATOR_TOKEN_PUBLIC", "").strip().lower() == "true",
+        "the operator token is accepted from the internet",
+    ),
+    Switch(
         "MCP_OAUTH_ALLOW_UNBOUND",
         lambda: config.MCP_OAUTH_ALLOW_UNBOUND,
         "tokens without a signed-in account",
