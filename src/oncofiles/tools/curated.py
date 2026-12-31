@@ -2750,6 +2750,26 @@ def _global_slot_refusal(kind: str) -> str | None:
     return None
 
 
+@contextlib.contextmanager
+def _job_slot(pid: str, job: dict):
+    """Hold the patient's job slot for ``job`` while its start prepares.
+
+    Enter it with no await after the busy check. When the block ends without
+    a started ``job["task"]`` (refused, failed or cancelled, #1700) the slot
+    gets back what it held before; a started job keeps it.
+    """
+    previous = _reocr_jobs.get(pid)
+    _reocr_jobs[pid] = job
+    try:
+        yield
+    finally:
+        if job.get("task") is None and _reocr_jobs.get(pid) is job:
+            if previous is not None:
+                _reocr_jobs[pid] = previous
+            else:
+                _reocr_jobs.pop(pid, None)
+
+
 async def _launch(db, pid: str, job: dict, factory, *, dry_run: bool) -> dict:
     """Reserve the patient's job slot, make the pre-store copy for a real
     run, then start ``factory()`` in the background.
@@ -2763,27 +2783,22 @@ async def _launch(db, pid: str, job: dict, factory, *, dry_run: bool) -> dict:
     refusal = _global_slot_refusal(job["kind"])
     if refusal:
         return {"error": "busy", "busy_reason": "global_slot"}
-    previous = _reocr_jobs.get(pid)
     job["state"] = "running"
-    _reocr_jobs[pid] = job
-    if dry_run:
-        _dry_runs[job["kind"]] = _dry_runs.get(job["kind"], 0) + 1
-    else:
-        from oncofiles.pre_store import PreStoreError, make_copy
+    with _job_slot(pid, job):
+        if dry_run:
+            _dry_runs[job["kind"]] = _dry_runs.get(job["kind"], 0) + 1
+        else:
+            from oncofiles.pre_store import PreStoreError, make_copy
 
-        try:
-            job["pre_store"] = await asyncio.to_thread(make_copy, db, job["kind"])
-        except Exception as exc:
-            if previous is not None:
-                _reocr_jobs[pid] = previous
-            else:
-                _reocr_jobs.pop(pid, None)
-            reason = str(exc) if isinstance(exc, PreStoreError) else type(exc).__name__
-            logger.error("pre-store copy failed for %s (%s): job refused", pid[:8], reason)
-            return {"error": "pre_store_failed", "error_type": type(exc).__name__}
-    with llm_usage.patient_scope(pid):  # #1423: the task inherits the attribution
-        job["task"] = asyncio.create_task(factory())
-    return _public_job(pid)
+            try:
+                job["pre_store"] = await asyncio.to_thread(make_copy, db, job["kind"])
+            except Exception as exc:
+                reason = str(exc) if isinstance(exc, PreStoreError) else type(exc).__name__
+                logger.error("pre-store copy failed for %s (%s): job refused", pid[:8], reason)
+                return {"error": "pre_store_failed", "error_type": type(exc).__name__}
+        with llm_usage.patient_scope(pid):  # #1423: the task inherits the attribution
+            job["task"] = asyncio.create_task(factory())
+        return _public_job(pid)
 
 
 async def _audit_real_job(db, pid: str, job: dict) -> None:
@@ -4532,8 +4547,7 @@ async def curated_llm_extract_preview(
     # Reserve the patient's job slot BEFORE any await (no await between the
     # busy check and this line), so a job starting during the candidates read
     # sees busy instead of being overwritten; released on every early return.
-    previous = _reocr_jobs.get(pid)
-    _reocr_jobs[pid] = job = {
+    job = {
         "state": "running", "kind": "llm_shadow", "dry_run": True,
         "extractor": EXTRACTOR_VERSION, "started_at": datetime.now(UTC).isoformat(),
         "overrides": _overrides(thinking, sampling, timeout_s, reasoning_marker, parallel_docs,
@@ -4541,34 +4555,21 @@ async def curated_llm_extract_preview(
         "parallel_docs": llm_extract_call.parallel_docs(parallel_docs),
         "documents": [],
     }  # fmt: skip
-
-    def release() -> None:
-        if _reocr_jobs.get(pid) is not job:
-            return
-        if previous is not None:
-            _reocr_jobs[pid] = previous
-        else:
-            _reocr_jobs.pop(pid, None)
-
-    try:
+    with _job_slot(pid, job):
         docs = [r for r in await db.curated_reocr_candidates(patient_id=pid) if r["id"] in ids]
-    except Exception:
-        release()
-        raise
-    if not docs:
-        release()
-        return json.dumps({"status": "nothing to do"})
-    job["documents"] = [{"document_id": d["id"], "category": d.get("category")} for d in docs]
-    with llm_usage.patient_scope(pid):  # #1423 attribution
-        _reocr_jobs[pid]["task"] = asyncio.create_task(
-            _llm_shadow_job(db, pid, docs, thinking=thinking, sampling=sampling,
-                            timeout_s=timeout_s, reasoning_marker=reasoning_marker,
-                            parallel_docs=parallel_docs, code_proposals=code_proposals,
-                            diag_reasons=diag_reasons)
-        )  # fmt: skip
-    return json.dumps(
-        {k: v for k, v in _reocr_jobs[pid].items() if k != "task"}, ensure_ascii=False
-    )
+        if not docs:
+            return json.dumps({"status": "nothing to do"})
+        job["documents"] = [{"document_id": d["id"], "category": d.get("category")} for d in docs]
+        with llm_usage.patient_scope(pid):  # #1423 attribution
+            _reocr_jobs[pid]["task"] = asyncio.create_task(
+                _llm_shadow_job(db, pid, docs, thinking=thinking, sampling=sampling,
+                                timeout_s=timeout_s, reasoning_marker=reasoning_marker,
+                                parallel_docs=parallel_docs, code_proposals=code_proposals,
+                                diag_reasons=diag_reasons)
+            )  # fmt: skip
+        return json.dumps(
+            {k: v for k, v in _reocr_jobs[pid].items() if k != "task"}, ensure_ascii=False
+        )
 
 
 # ── LLM-first extraction of the non-lab kinds (#726 item 4, #711 phase 2b) ──
@@ -5082,8 +5083,7 @@ async def _start_clinical(
         return busy_error
     # Reserve the patient's job slot before any further await, so two calls can
     # never both start a job; released again on every refusal below.
-    previous = _reocr_jobs.get(pid)
-    _reocr_jobs[pid] = job = {
+    job = {
         "state": "running", "kind": "clinical_extract" if write else "clinical_preview",
         **({"replace": True} if replace else {}),
         "dry_run": not write, "extractor": EXTRACTOR_VERSION,
@@ -5093,49 +5093,44 @@ async def _start_clinical(
         "parallel_docs": llm_extract_call.parallel_docs(parallel_docs),
         "documents": [{"document_id": d["id"], "category": d.get("category")} for d in docs],
     }  # fmt: skip
+    with _job_slot(pid, job):
+        if write:
+            if not await _all_birth_dates(db, pid):
+                return json.dumps({"error": "no_birth_date"})
+            # Same safety bar as the re-read / re-OCR stores (#573): a verified copy
+            # of the DB before anything is written, or no write at all.
+            from oncofiles.pre_store import PreStoreError, make_copy
 
-    def release(error: str, **extra) -> str:
-        if previous is not None:
-            _reocr_jobs[pid] = previous
-        else:
-            _reocr_jobs.pop(pid, None)
-        return json.dumps({"error": _reason_code(error), **extra})
+            try:
+                job["pre_store"] = await asyncio.to_thread(make_copy, db, "clinical")
+            except Exception as exc:
+                reason = str(exc) if isinstance(exc, PreStoreError) else type(exc).__name__
+                logger.error(
+                    "pre-store copy failed for %s (%s): extraction refused", pid[:8], reason
+                )
+                return json.dumps({"error": "pre_store_failed", "error_type": type(exc).__name__})
+        from oncofiles.cloud_guard import local_only
 
-    if write:
-        if not await _all_birth_dates(db, pid):
-            return release("no_birth_date")
-        # Same safety bar as the re-read / re-OCR stores (#573): a verified copy
-        # of the DB before anything is written, or no write at all.
-        from oncofiles.pre_store import PreStoreError, make_copy
-
-        try:
-            job["pre_store"] = await asyncio.to_thread(make_copy, db, "clinical")
-        except Exception as exc:
-            reason = str(exc) if isinstance(exc, PreStoreError) else type(exc).__name__
-            logger.error("pre-store copy failed for %s (%s): extraction refused", pid[:8], reason)
-            return release("pre_store_failed", error_type=type(exc).__name__)
-    from oncofiles.cloud_guard import local_only
-
-    # The task copies the current context: the WHOLE job (DB writes included,
-    # not only the model calls) runs local-only.
-    with local_only("curated clinical extraction"), llm_usage.patient_scope(pid):
-        _reocr_jobs[pid]["task"] = asyncio.create_task(
-            _clinical_job(
-                db,
-                pid,
-                docs,
-                write=write,
-                thinking=thinking,
-                sampling=sampling,
-                timeout_s=timeout_s,
-                reasoning_marker=reasoning_marker,
-                parallel_docs=parallel_docs,
-                **({"replace": True} if replace else {}),
+        # The task copies the current context: the WHOLE job (DB writes included,
+        # not only the model calls) runs local-only.
+        with local_only("curated clinical extraction"), llm_usage.patient_scope(pid):
+            _reocr_jobs[pid]["task"] = asyncio.create_task(
+                _clinical_job(
+                    db,
+                    pid,
+                    docs,
+                    write=write,
+                    thinking=thinking,
+                    sampling=sampling,
+                    timeout_s=timeout_s,
+                    reasoning_marker=reasoning_marker,
+                    parallel_docs=parallel_docs,
+                    **({"replace": True} if replace else {}),
+                )
             )
+        return json.dumps(
+            {k: v for k, v in _reocr_jobs[pid].items() if k != "task"}, ensure_ascii=False
         )
-    return json.dumps(
-        {k: v for k, v in _reocr_jobs[pid].items() if k != "task"}, ensure_ascii=False
-    )
 
 
 async def curated_clinical_extract_preview(
@@ -5362,14 +5357,13 @@ async def _retract(
         return json.dumps({"error": "busy"})
     # Reserve the patient's job slot before any await (CI deploys wait on it,
     # other jobs see busy); the previous job's record is restored afterwards.
-    previous = _reocr_jobs.get(pid)
-    job = _reocr_jobs[pid] = {
+    job = {
         "state": "running", "kind": f"{family}_retract", "dry_run": False,
         "started_at": datetime.now(UTC).isoformat(), "actor": "mcp",
         "caller_email_hash": caller_email_hash(_caller_email()),
         "document_ids": ids, "reason_chars": len(reason),
     }  # fmt: skip
-    try:
+    with _job_slot(pid, job):
         async with patient_lock(pid):
             from oncofiles.pre_store import PreStoreError, make_copy
 
@@ -5403,11 +5397,6 @@ async def _retract(
                  "totals": _sum_stored(report), "documents": report},
                 ensure_ascii=False,
             )  # fmt: skip
-    finally:
-        if previous is not None:
-            _reocr_jobs[pid] = previous
-        else:
-            _reocr_jobs.pop(pid, None)
 
 
 async def curated_clinical_retract(
@@ -6339,8 +6328,7 @@ async def curated_lab_extract(
     ):
         return json.dumps({"error": "busy"})
     # Reserve the patient's job slot before any further await; released on refusal.
-    previous = _reocr_jobs.get(pid)
-    _reocr_jobs[pid] = job = {
+    job = {
         "state": "running", "kind": "lab_extract" if write else "lab_preview",
         "dry_run": not write, "extractor": EXTRACTOR_VERSION,
         "writer": lab_store.WRITER_VERSION, "started_at": datetime.now(UTC).isoformat(),
@@ -6350,40 +6338,35 @@ async def curated_lab_extract(
         "parallel_docs": llm_extract_call.parallel_docs(parallel_docs),
         "documents": [{"document_id": d["id"], "category": d.get("category")} for d in docs],
     }  # fmt: skip
+    with _job_slot(pid, job):
+        if write:
+            if not await _all_birth_dates(db, pid):
+                return json.dumps({"error": "no_birth_date"})
+            from oncofiles.pre_store import PreStoreError, make_copy
 
-    def release(error: str, **extra) -> str:
-        if previous is not None:
-            _reocr_jobs[pid] = previous
-        else:
-            _reocr_jobs.pop(pid, None)
-        return json.dumps({"error": _reason_code(error), **extra})
+            try:
+                job["pre_store"] = await asyncio.to_thread(make_copy, db, "lab")
+            except Exception as exc:
+                reason = str(exc) if isinstance(exc, PreStoreError) else type(exc).__name__
+                logger.error(
+                    "pre-store copy failed for %s (%s): lab write refused", pid[:8], reason
+                )
+                return json.dumps({"error": "pre_store_failed", "error_type": type(exc).__name__})
+        from oncofiles.cloud_guard import local_only
 
-    if write:
-        if not await _all_birth_dates(db, pid):
-            return release("no_birth_date")
-        from oncofiles.pre_store import PreStoreError, make_copy
-
-        try:
-            job["pre_store"] = await asyncio.to_thread(make_copy, db, "lab")
-        except Exception as exc:
-            reason = str(exc) if isinstance(exc, PreStoreError) else type(exc).__name__
-            logger.error("pre-store copy failed for %s (%s): lab write refused", pid[:8], reason)
-            return release("pre_store_failed", error_type=type(exc).__name__)
-    from oncofiles.cloud_guard import local_only
-
-    # the WHOLE job (DB writes included, not only the model calls) runs local-only
-    with (
-        local_only("curated LLM lab write" if write else "curated LLM lab preview"),
-        llm_usage.patient_scope(pid),
-    ):
-        job["task"] = asyncio.create_task(
-            _lab_job(
-                db, pid, docs, write=write, thinking=thinking, sampling=sampling,
-                timeout_s=timeout_s, reasoning_marker=reasoning_marker,
-                parallel_docs=parallel_docs, code_proposals=code_proposals,
-            )
-        )  # fmt: skip
-    return json.dumps({k: v for k, v in job.items() if k != "task"}, ensure_ascii=False)
+        # the WHOLE job (DB writes included, not only the model calls) runs local-only
+        with (
+            local_only("curated LLM lab write" if write else "curated LLM lab preview"),
+            llm_usage.patient_scope(pid),
+        ):
+            job["task"] = asyncio.create_task(
+                _lab_job(
+                    db, pid, docs, write=write, thinking=thinking, sampling=sampling,
+                    timeout_s=timeout_s, reasoning_marker=reasoning_marker,
+                    parallel_docs=parallel_docs, code_proposals=code_proposals,
+                )
+            )  # fmt: skip
+        return json.dumps({k: v for k, v in job.items() if k != "task"}, ensure_ascii=False)
 
 
 async def curated_lab_retract(
@@ -6770,8 +6753,7 @@ async def curated_extraction_scorecard(
     if _busy(pid):
         return json.dumps({"error": "busy"})
     # Reserve the patient's job slot before any further await (one job per patient).
-    previous = _reocr_jobs.get(pid)
-    _reocr_jobs[pid] = job = {
+    job = {
         "state": "running", "kind": "extraction_scorecard", "dry_run": True, "label": label,
         "compare_to_label": compare_to_label, "started_at": datetime.now(UTC).isoformat(),
         "overrides": _overrides(thinking, sampling, timeout_s, reasoning_marker, parallel_docs,
@@ -6783,32 +6765,29 @@ async def curated_extraction_scorecard(
            for d in lab_docs],
         "missing_document_ids": missing,
     }  # fmt: skip
-    try:
-        row_id = await db.insert_curated_run(patient_id=pid, dry_run=True, trigger="scorecard")
-    except Exception as exc:
-        if previous is not None:
-            _reocr_jobs[pid] = previous
-        else:
-            _reocr_jobs.pop(pid, None)
-        logger.exception("could not start the extraction scorecard for %s", pid)
-        return json.dumps({"error": "store_failed", "error_type": type(exc).__name__})
-    job["run_row_id"] = row_id
-    from oncofiles.cloud_guard import local_only
+    with _job_slot(pid, job):
+        try:
+            row_id = await db.insert_curated_run(patient_id=pid, dry_run=True, trigger="scorecard")
+        except Exception as exc:
+            logger.exception("could not start the extraction scorecard for %s", pid)
+            return json.dumps({"error": "store_failed", "error_type": type(exc).__name__})
+        job["run_row_id"] = row_id
+        from oncofiles.cloud_guard import local_only
 
-    # The task copies the current context: the WHOLE job runs local-only.
-    with local_only("curated extraction scorecard"), llm_usage.patient_scope(pid):
-        job["task"] = asyncio.create_task(
-            _scorecard_job(
-                db, pid, clinical_docs, lab_docs, row_id=row_id, label=label,
-                compare_to_label=compare_to_label, requested=requested, missing=len(missing),
-                thinking=thinking, sampling=sampling, timeout_s=timeout_s,
-                reasoning_marker=reasoning_marker, parallel_docs=parallel_docs,
-                model=model, reasoning_effort=reasoning_effort, code_proposals=code_proposals,
-                imaging_crop=imaging_crop, diag_reasons=diag_reasons,
-                answer_budget=answer_budget,
-            )
-        )  # fmt: skip
-    return json.dumps(_public_job(pid), ensure_ascii=False)
+        # The task copies the current context: the WHOLE job runs local-only.
+        with local_only("curated extraction scorecard"), llm_usage.patient_scope(pid):
+            job["task"] = asyncio.create_task(
+                _scorecard_job(
+                    db, pid, clinical_docs, lab_docs, row_id=row_id, label=label,
+                    compare_to_label=compare_to_label, requested=requested, missing=len(missing),
+                    thinking=thinking, sampling=sampling, timeout_s=timeout_s,
+                    reasoning_marker=reasoning_marker, parallel_docs=parallel_docs,
+                    model=model, reasoning_effort=reasoning_effort, code_proposals=code_proposals,
+                    imaging_crop=imaging_crop, diag_reasons=diag_reasons,
+                    answer_budget=answer_budget,
+                )
+            )  # fmt: skip
+        return json.dumps(_public_job(pid), ensure_ascii=False)
 
 
 # ── classification scorecard (#926): stored sidecar texts, counts only ────
@@ -7109,8 +7088,7 @@ async def curated_classify_scorecard(
                            "missing_document_ids": missing})  # fmt: skip
     if _busy(pid):
         return json.dumps({"error": "busy"})
-    previous = _reocr_jobs.get(pid)
-    _reocr_jobs[pid] = job = {
+    job = {
         "state": "running", "kind": "classify_scorecard", "dry_run": True, "label": label,
         "compare_to_label": compare_to_label, "started_at": datetime.now(UTC).isoformat(),
         "repeat": repeat, **csc.request_settings(sampling, prompt_variant, reasoning_marker),
@@ -7120,28 +7098,25 @@ async def curated_classify_scorecard(
         "documents": [{"document_id": d["id"], "category": d.get("category")} for d in docs],
         "missing_document_ids": missing,
     }  # fmt: skip
-    try:
-        row_id = await db.insert_curated_run(patient_id=pid, dry_run=True, trigger="scorecard")
-    except Exception as exc:
-        if previous is not None:
-            _reocr_jobs[pid] = previous
-        else:
-            _reocr_jobs.pop(pid, None)
-        logger.exception("could not start the classification scorecard for %s", pid)
-        return json.dumps({"error": "store_failed", "error_type": type(exc).__name__})
-    job["run_row_id"] = row_id
-    from oncofiles.cloud_guard import local_only
+    with _job_slot(pid, job):
+        try:
+            row_id = await db.insert_curated_run(patient_id=pid, dry_run=True, trigger="scorecard")
+        except Exception as exc:
+            logger.exception("could not start the classification scorecard for %s", pid)
+            return json.dumps({"error": "store_failed", "error_type": type(exc).__name__})
+        job["run_row_id"] = row_id
+        from oncofiles.cloud_guard import local_only
 
-    with local_only("curated classification scorecard"), llm_usage.patient_scope(pid):
-        job["task"] = asyncio.create_task(
-            _classify_scorecard_job(
-                db, pid, docs, row_id=row_id, label=label, compare_to_label=compare_to_label,
-                requested=len(ids), missing=len(missing), repeat=repeat, sampling=sampling,
-                prompt_variant=prompt_variant, model=model, reasoning_effort=reasoning_effort,
-                reasoning_marker=reasoning_marker,
-            )
-        )  # fmt: skip
-    return json.dumps(_public_job(pid), ensure_ascii=False)
+        with local_only("curated classification scorecard"), llm_usage.patient_scope(pid):
+            job["task"] = asyncio.create_task(
+                _classify_scorecard_job(
+                    db, pid, docs, row_id=row_id, label=label, compare_to_label=compare_to_label,
+                    requested=len(ids), missing=len(missing), repeat=repeat, sampling=sampling,
+                    prompt_variant=prompt_variant, model=model, reasoning_effort=reasoning_effort,
+                    reasoning_marker=reasoning_marker,
+                )
+            )  # fmt: skip
+        return json.dumps(_public_job(pid), ensure_ascii=False)
 
 
 # ── chat scorecard (#1025): the chat's quality gate, counts only ──────────
@@ -7414,34 +7389,30 @@ async def curated_chat_scorecard(
                            "skipped": len(qset.skipped)})  # fmt: skip
     if run_active() or _busy(pid):  # re-checked after the awaits above
         return json.dumps({"error": "busy"})
-    previous = _reocr_jobs.get(pid)
-    _reocr_jobs[pid] = job = {
+    job = {
         "state": "running", "kind": "chat_scorecard", "dry_run": True, "label": label,
         "compare_to_label": compare_to_label, "started_at": datetime.now(UTC).isoformat(),
         "repeat": repeat, "question_set": qset.name, "questions": len(qset.questions),
         "skipped": len(qset.skipped), "lane": "background",
         "overrides": {"model": model} if model else {},
     }  # fmt: skip
-    try:
-        row_id = await db.insert_curated_run(patient_id=pid, dry_run=True, trigger="scorecard")
-    except Exception as exc:
-        if previous is not None:
-            _reocr_jobs[pid] = previous
-        else:
-            _reocr_jobs.pop(pid, None)
-        logger.exception("could not start the chat scorecard for %s", pid[:8])
-        return json.dumps({"error": "store_failed", "error_type": type(exc).__name__})
-    job["run_row_id"] = row_id
-    from oncofiles.cloud_guard import local_only
+    with _job_slot(pid, job):
+        try:
+            row_id = await db.insert_curated_run(patient_id=pid, dry_run=True, trigger="scorecard")
+        except Exception as exc:
+            logger.exception("could not start the chat scorecard for %s", pid[:8])
+            return json.dumps({"error": "store_failed", "error_type": type(exc).__name__})
+        job["run_row_id"] = row_id
+        from oncofiles.cloud_guard import local_only
 
-    with local_only("curated chat scorecard"), llm_usage.patient_scope(pid):
-        job["task"] = asyncio.create_task(
-            _chat_scorecard_job(
-                db, pid, qset, row_id=row_id, label=label, compare_to_label=compare_to_label,
-                repeat=repeat, model=model,
-            )
-        )  # fmt: skip
-    return json.dumps(_public_job(pid), ensure_ascii=False)
+        with local_only("curated chat scorecard"), llm_usage.patient_scope(pid):
+            job["task"] = asyncio.create_task(
+                _chat_scorecard_job(
+                    db, pid, qset, row_id=row_id, label=label, compare_to_label=compare_to_label,
+                    repeat=repeat, model=model,
+                )
+            )  # fmt: skip
+        return json.dumps(_public_job(pid), ensure_ascii=False)
 
 
 async def curated_reocr_status(

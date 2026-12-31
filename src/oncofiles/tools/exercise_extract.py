@@ -455,47 +455,38 @@ async def _start(
     if busy():
         # a curated run, index, re-OCR, re-read or extraction of this patient
         return json.dumps({"error": "busy"})
-    previous = cur._reocr_jobs.get(pid)
-    cur._reocr_jobs[pid] = job = {
+    job = {
         "state": "running", "kind": KIND_WRITE if write else KIND_PREVIEW,
         "dry_run": not write, "replace": replace, "extractor": EXTRACTOR_VERSION,
         "started_at": datetime.now(UTC).isoformat(), "actor": "mcp",
         "caller_email_hash": caller_email_hash(_caller_email()),
         "documents": [{"document_id": d["id"], "category": d.get("category")} for d in docs],
     }  # fmt: skip
+    with cur._job_slot(pid, job):
+        if write:
+            if not await cur._all_birth_dates(db, pid):
+                # no birth date in the README contract or the patient context
+                return json.dumps({"error": "no_birth_date"})
+            from oncofiles.pre_store import PreStoreError, make_copy
 
-    def release() -> None:
-        if previous is not None:
-            cur._reocr_jobs[pid] = previous
-        else:
-            cur._reocr_jobs.pop(pid, None)
+            try:
+                job["pre_store"] = await asyncio.to_thread(make_copy, db, "exercise")
+            except Exception as exc:
+                reason = str(exc) if isinstance(exc, PreStoreError) else type(exc).__name__
+                logger.error("exercise extraction: pre-store copy failed (%s): refused", reason)
+                return json.dumps({"error": "pre_store_failed"})
+        from oncofiles import llm_usage
+        from oncofiles.cloud_guard import local_only
 
-    if write:
-        if not await cur._all_birth_dates(db, pid):
-            # no birth date in the README contract or the patient context
-            release()
-            return json.dumps({"error": "no_birth_date"})
-        from oncofiles.pre_store import PreStoreError, make_copy
-
-        try:
-            job["pre_store"] = await asyncio.to_thread(make_copy, db, "exercise")
-        except Exception as exc:
-            reason = str(exc) if isinstance(exc, PreStoreError) else type(exc).__name__
-            logger.error("exercise extraction: pre-store copy failed (%s): refused", reason)
-            release()  # nothing was written
-            return json.dumps({"error": "pre_store_failed"})
-    from oncofiles import llm_usage
-    from oncofiles.cloud_guard import local_only
-
-    # The task copies the current context: the WHOLE job runs local-only
-    # (and its model calls count for this patient, #1423).
-    with local_only("curated exercise extraction"), llm_usage.patient_scope(pid):
-        job["task"] = asyncio.create_task(
-            _exercise_job(
-                db, pid, docs, skipped, write=write, replace=replace, overrides=overrides
-            )  # fmt: skip
-        )
-    return json.dumps({k: v for k, v in job.items() if k != "task"}, ensure_ascii=False)
+        # The task copies the current context: the WHOLE job runs local-only
+        # (and its model calls count for this patient, #1423).
+        with local_only("curated exercise extraction"), llm_usage.patient_scope(pid):
+            job["task"] = asyncio.create_task(
+                _exercise_job(
+                    db, pid, docs, skipped, write=write, replace=replace, overrides=overrides
+                )  # fmt: skip
+            )
+        return json.dumps({k: v for k, v in job.items() if k != "task"}, ensure_ascii=False)
 
 
 async def curated_exercise_extract_preview(
