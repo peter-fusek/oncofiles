@@ -50,6 +50,9 @@ PAGE_SIZE = 100
 MAX_PAGES = 5
 MAX_DETAILS = 100  # logs asked for in one pass; the rest waits for the next one
 TIMEOUT_S = 20.0
+# One pass asks for at most this long (plus the request under way): it runs inside
+# the inbound loop, whose own work a slow provider must not hold back.
+BUDGET_S = 120.0
 MAX_ANSWER_BYTES = 1024 * 1024
 
 _UUID_RE = re.compile(r"[A-Za-z0-9-]{8,64}")
@@ -121,10 +124,14 @@ async def _ours(db, recipient: str) -> bool:
     return row is not None
 
 
-async def _listed(client, start: datetime, end: datetime, counts: Counter) -> list[tuple]:
+async def _listed(
+    client, start: datetime, end: datetime, counts: Counter, deadline: float
+) -> list[tuple]:
     """``(date, uuid, recipient)`` of the received mails, oldest first."""
     out: list[tuple[datetime, str, str]] = []
     for page in range(MAX_PAGES):
+        if page and time.monotonic() >= deadline:
+            break
         body = await _get(
             client,
             EVENTS_URL,
@@ -176,12 +183,14 @@ async def compare(db, semaphore, *, now: datetime | None = None) -> Counter:
     start = _cursor if _cursor else now - timedelta(hours=WINDOW_H)
     start = max(start, now - timedelta(days=MAX_BACK_DAYS))
     counts: Counter = Counter()
+    deadline = time.monotonic() + BUDGET_S
     headers = {"api-key": os.environ[inbound_email.BREVO_API_KEY_ENV], "accept": "application/json"}
     async with httpx.AsyncClient(
         timeout=TIMEOUT_S, follow_redirects=False, headers=headers
     ) as client:
         settled_by = now - timedelta(minutes=SETTLE_MIN)
-        listed = [e for e in await _listed(client, start, now, counts) if e[0] <= settled_by]
+        found = await _listed(client, start, now, counts, deadline)
+        listed = [e for e in found if e[0] <= settled_by]
         due = [e for e in listed if e[1] not in _checked]
         async with semaphore:
             ours = [e for e in due if await _ours(db, e[2])]
@@ -192,8 +201,10 @@ async def compare(db, semaphore, *, now: datetime | None = None) -> Counter:
                 _checked[uid] = at
         # a record's own address first: a flood to the public one never delays it
         ours.sort(key=lambda e: (inbound_welcome.is_welcome_address(e[2]), e[0]))
-        counts["waiting"] = max(0, len(ours) - MAX_DETAILS)
-        for at, uid, _to in ours[:MAX_DETAILS]:
+        for n, (at, uid, _to) in enumerate(ours):
+            if n >= MAX_DETAILS or time.monotonic() >= deadline:
+                counts["waiting"] = len(ours) - n
+                break
             verdict = await _delivered(client, uid)
             if verdict is None:
                 counts["unread"] += 1
