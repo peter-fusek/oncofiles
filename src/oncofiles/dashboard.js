@@ -4225,7 +4225,7 @@
         return (periods || []).map(function (p) {
           var from = p.valid_from ? (i ? 'from ' : 'od ') + dayBoth(p.valid_from)[i] : (i ? 'start unknown' : 'začiatok nepoznáme');
           var until = p.valid_until ? (i ? 'until ' : 'do ') + dayBoth(p.valid_until)[i] : (i ? 'end unknown' : 'koniec nepoznáme');
-          return from + ' ' + until;
+          return from + (p.valid_from && p.valid_until ? ' ' : ', ') + until;
         }).join('; ');
       });
     }
