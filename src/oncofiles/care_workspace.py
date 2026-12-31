@@ -202,7 +202,16 @@ def finish_rule(current: dict | None, changes: dict) -> dict:
         raise CareError("missing_field", "archive_reason")
     if merged.get("status") == "active" and merged.get("archive_reason"):
         changes = {**changes, "archive_reason": None}
-    if current is not None and RULE_CONTENT_COLUMNS & set(changes) and current.get("confirmed_at"):
+    # A confirmation covers one wording of a live rule. It ends with any
+    # content change (whatever the row read earlier said: a confirmation may
+    # land between that read and this write) and when an archived rule is made
+    # active again.
+    revived = (
+        current is not None
+        and current.get("status") == "archived"
+        and merged.get("status") == "active"
+    )
+    if current is not None and (RULE_CONTENT_COLUMNS & set(changes) or revived):
         changes = {**changes, "confirmed_at": None, "confirmed_by": None}
     return changes
 

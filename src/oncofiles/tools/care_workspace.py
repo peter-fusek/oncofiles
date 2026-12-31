@@ -244,7 +244,9 @@ async def agent_rules(
     ``rules`` holds the rules a person confirmed. A rule written through
     ``agent_rules_upsert`` / ``agent_rules_import`` is only proposed until the
     caregiver confirms it on the dashboard; the caregiver's own connection
-    sees those under ``proposed`` (with ``proposed_note``), nobody else does.
+    sees those under ``proposed`` (with ``proposed_note``) and, with
+    ``include_archived``, the ones never confirmed under ``dismissed``; nobody
+    else gets either.
 
     Args:
         include_archived: Also list archived rules (with their reason).
@@ -268,15 +270,22 @@ def _caregiver_view(pid: str) -> bool:
 
 
 def rules_answer(rows: list[dict], *, caregiver: bool) -> dict:
-    """``rules`` = the rules in force (confirmed by a person; archived ones when
-    asked for). ``proposed`` (caregiver only) = active rules an assistant wrote
-    that nobody confirmed yet."""
-    proposed = [r for r in rows if r.get("status") == "active" and not rules.rule_confirmed(r)]
-    kept = [r for r in rows if r not in proposed]
+    """``rules`` = the rules a person confirmed (archived ones when asked
+    for). An unconfirmed row is never a rule, whatever its status: the
+    caregiver's own connection gets the active ones under ``proposed`` and the
+    archived ones under ``dismissed``; nobody else gets either."""
+    kept = [r for r in rows if rules.rule_confirmed(r)]
     out: dict = {"rules": [rules.rule_view(r) for r in kept], "count": len(kept)}
-    if caregiver and proposed:
+    if not caregiver:
+        return out
+    unconfirmed = [r for r in rows if not rules.rule_confirmed(r)]
+    proposed = [r for r in unconfirmed if r.get("status") == "active"]
+    dismissed = [r for r in unconfirmed if r.get("status") != "active"]
+    if proposed:
         out["proposed"] = [rules.rule_view(r) for r in proposed]
         out["proposed_note"] = rules.PROPOSED_NOTE
+    if dismissed:
+        out["dismissed"] = [rules.rule_view(r) for r in dismissed]
     return out
 
 

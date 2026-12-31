@@ -404,3 +404,46 @@ async def test_the_demo_twin_has_the_real_shape(env):
     real = _j((await _get(env.db, "rules-a", email=A_EMAIL)).body)
     assert demo_dashboard.build([], "0.0.0")["agent_rules"] == {"rules": [], "proposed": []}
     assert real == {"rules": [], "proposed": []}
+
+
+# ── a confirmation covers one wording of a live rule ────────────────────
+
+
+def test_a_content_change_always_clears_the_confirmation():
+    """Also when the row read earlier was not confirmed yet: a confirmation
+    can land between that read and the write."""
+    stale = {"rule_text": "Old wording.", "status": "active", "confirmed_at": None}
+    out = rules.finish_rule(stale, {"rule_text": "New wording."})
+    assert out["confirmed_at"] is None and out["confirmed_by"] is None
+    assert "confirmed_at" not in rules.finish_rule(stale, {"sort_order": 3})
+
+
+async def test_a_revived_rule_must_be_confirmed_again(env):
+    made = await _make(env)
+    await env.db.care_confirm_rule(
+        patient_id=A_UUID, item_id=made["id"], expected_version=1, actor_hash="dashboard:abc"
+    )
+    ident = {"external_id": RULE["external_id"]}
+    archived = _j(await tools.agent_rules_upsert(
+        env.ctx, item={**ident, "status": "archived", "archive_reason": "replaced"},
+        expected_version=1,
+    ))  # fmt: skip
+    assert archived["rule"]["confirmed"] is True  # archiving alone keeps it
+    revived = _j(await tools.agent_rules_upsert(
+        env.ctx, item={**ident, "status": "active"}, expected_version=2
+    ))  # fmt: skip
+    assert revived["rule"]["confirmed"] is False
+    out = _j(await tools.agent_rules(env.ctx))
+    assert out["count"] == 0 and len(out["proposed"]) == 1
+
+
+async def test_a_dismissed_rule_is_never_a_rule_for_anyone(env):
+    made = await _make(env)
+    await _post(env.db, _body(made, "dismiss"), email=A_EMAIL)
+    rows = await env.db.care_rows(area="agent_rules", patient_id=A_UUID, statuses=None)
+    assert tools.rules_answer(rows, caregiver=False) == {"rules": [], "count": 0}
+    mine = tools.rules_answer(rows, caregiver=True)
+    assert mine["rules"] == [] and "proposed" not in mine
+    assert [r["id"] for r in mine["dismissed"]] == [made["id"]]
+    asked = _j(await tools.agent_rules(env.ctx, include_archived=True))
+    assert asked["count"] == 0 and len(asked["dismissed"]) == 1

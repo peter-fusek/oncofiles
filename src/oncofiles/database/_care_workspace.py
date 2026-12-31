@@ -51,6 +51,11 @@ def _dump(values: dict) -> dict:
     return out
 
 
+# A content change of a rule always clears its confirmation (see
+# care_workspace.finish_rule); the event names the content field, which says it.
+_UNLOGGED = frozenset({"confirmed_at", "confirmed_by"})
+
+
 class CareWorkspaceMixin(DatabaseBase):
     # ── reads ───────────────────────────────────────────────────────────
 
@@ -195,7 +200,8 @@ class CareWorkspaceMixin(DatabaseBase):
             new_version = int(expected_version) + 1
             await self._care_event(
                 patient_id=patient_id, area=area, item_id=int(item_id), action=action,
-                actor=actor, actor_hash=actor_hash, version=new_version, fields=list(row),
+                actor=actor, actor_hash=actor_hash, version=new_version,
+                fields=[c for c in row if c not in _UNLOGGED],
             )  # fmt: skip
             await self.db.commit()
         except Exception:

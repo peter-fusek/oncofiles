@@ -101,7 +101,9 @@ async def test_archive_needs_a_reason_and_nothing_is_deleted(env):
     ))  # fmt: skip
     assert gone["rule"]["status"] == "archived"
     assert _j(await tools.agent_rules(env.ctx))["count"] == 0
-    assert _j(await tools.agent_rules(env.ctx, include_archived=True))["count"] == 1
+    # a rule nobody confirmed is never a rule, archived or not: the caregiver sees it apart
+    archived = _j(await tools.agent_rules(env.ctx, include_archived=True))
+    assert archived["count"] == 0 and len(archived["dismissed"]) == 1
     events = await env.db.care_events(
         patient_id=PRIMARY_TEST_UUID, area="agent_rules", item_id=gone["rule"]["id"]
     )

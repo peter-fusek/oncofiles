@@ -255,7 +255,9 @@ section and order. Read-only.
 ``rules`` holds the rules a person confirmed. A rule written through
 ``agent_rules_upsert`` / ``agent_rules_import`` is only proposed until the
 caregiver confirms it on the dashboard; the caregiver's own connection
-sees those under ``proposed`` (with ``proposed_note``), nobody else does.
+sees those under ``proposed`` (with ``proposed_note``) and, with
+``include_archived``, the ones never confirmed under ``dismissed``; nobody
+else gets either.
 ```
 
 | Parameter | Type | Required | Default | Description |
