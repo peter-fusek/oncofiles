@@ -14,8 +14,6 @@ def clock(monkeypatch):
     monkeypatch.setattr(server.time, "time", lambda: now["t"])
     monkeypatch.setattr(server, "_rate_limits", {})
     monkeypatch.setattr(server, "_rate_limits_swept_at", 0.0)
-    monkeypatch.setattr(server, "_bug_reports", {})
-    monkeypatch.setattr(server, "_bug_reports_global", [])
     return now
 
 
@@ -33,13 +31,6 @@ def test_the_sweep_never_resets_a_running_limit(clock):
         assert server._check_rate_limit("patients") is None
         clock["t"] += 1
     assert server._check_rate_limit("patients").status_code == 429
-
-
-def test_bug_report_counts_older_than_a_day_are_dropped(clock):
-    assert server._bug_report_allowed("first@example.invalid")
-    clock["t"] += 86_401
-    assert server._bug_report_allowed("second@example.invalid")
-    assert len(server._bug_reports) == 1
 
 
 async def test_chat_turn_counts_keep_only_today(monkeypatch):

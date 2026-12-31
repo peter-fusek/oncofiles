@@ -12615,89 +12615,13 @@
       if (e.target === this) hideShareModal();
     });
 
-    /* ── Bug Report ──────────────────────────────────────────────────── */
-    var bugReport = null;  // {open, close}; absent in the demo
-    function openBugReport(opener) { if (bugReport) bugReport.open(opener); }
-    function closeBugReport() { if (bugReport) bugReport.close(); }
-
-    (function() {
-      var overlay = document.getElementById('bug-overlay');
-      if (!overlay) return;  // the demo page has no bug report
-      var titleInput = document.getElementById('bug-title');
-      var descInput = document.getElementById('bug-desc');
-      var submitBtn = document.getElementById('bug-submit');
-      var cancelBtn = document.getElementById('bug-cancel');
-      var statusEl = document.getElementById('bug-status');
-      var consoleErrors = [];
-
-      // #1618: a URL's query string or fragment may carry an id or token.
-      function stripUrlQueries(text) {
-        return String(text).slice(0, 4000).split(/([\s'"()]+)/).map(function(part) {
-          if (part.indexOf('/') < 0) return part;
-          var q = part.search(/[?#]/);
-          return q >= 0 ? part.slice(0, q) : part;
-        }).join('');
-      }
-      var origError = console.error;
-      console.error = function() {
-        consoleErrors.push(stripUrlQueries(Array.prototype.slice.call(arguments).join(' ')));
-        if (consoleErrors.length > 20) consoleErrors.shift();
-        origError.apply(console, arguments);
-      };
-      window.addEventListener('error', function(e) {
-        consoleErrors.push(stripUrlQueries(e.message + ' at ' + e.filename + ':' + e.lineno));
-      });
-
-      function open() {
-        titleInput.value = '';
-        descInput.value = '';
-        statusEl.hidden = true;
-        setI18n(submitBtn, 'Odoslať hlásenie', 'Send report');
-        submitBtn.disabled = false;
-        openDialog('bug-overlay');
-        titleInput.focus();
-      }
-      function close() { closeDialog('bug-overlay'); }
-      bugReport = { open: open, close: close };
-
-      cancelBtn.addEventListener('click', close);
-      overlay.addEventListener('click', function(e) { if (e.target === overlay) close(); });
-
-      function showStatus(sk, en, state) {
-        setI18n(statusEl, sk, en);
-        statusEl.className = 'form-status' + (state ? ' ' + state : '');
-        statusEl.hidden = false;
-      }
-
-      submitBtn.addEventListener('click', function() {
-        var title = titleInput.value.trim();
-        if (!title) { titleInput.focus(); return; }
-        submitBtn.disabled = true;
-        showStatus('Odosielam', 'Sending');
-
-        var payload = {
-          title: title,
-          description: descInput.value.trim(),
-          // Privacy (#621): no screenshot, no page state, no query/fragment —
-          // the dashboard shows patient data.
-          page_url: location.pathname,
-          page_section: 'dashboard',
-          console_errors: consoleErrors.join('\n'),
-          user_agent: navigator.userAgent
-        };
-
-        var headers = { 'Content-Type': 'application/json' };
-
-        fetch('/api/bug-report', { method: 'POST', headers: headers, credentials: 'same-origin', body: JSON.stringify(payload) })
-          .then(function(r) { return r.json(); })
-          .then(function(data) {
-            if (!data.ok) throw new Error('refused');
-            showStatus('Ďakujeme, hlásenie sme dostali.', 'Thank you, we received the report.', 'is-ok');
-          })
-          .catch(function() {
-            showStatus('Hlásenie sa nepodarilo odoslať. Skúste to znova.', 'The report could not be sent. Try again.', 'is-error');
-            submitBtn.disabled = false;
-          });
-      });
-    })();
+    /* ── Report a problem: the support e-mail address, no form (#1686) ── */
+    var bugOverlay = document.getElementById('bug-overlay');  // absent in the demo
+    function openBugReport() {
+      if (!bugOverlay) return;
+      openDialog('bug-overlay');
+      document.getElementById('bug-mail').focus();
+    }
+    function closeBugReport() { if (bugOverlay) closeDialog('bug-overlay'); }
+    if (bugOverlay) bugOverlay.addEventListener('click', function(e) { if (e.target === bugOverlay) closeBugReport(); });
 

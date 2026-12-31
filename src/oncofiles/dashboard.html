@@ -854,21 +854,11 @@
  <div class="dialog-panel" tabindex="-1">
  <div class="dialog-body">
  <h2 id="bug-heading" class="dialog-title" data-sk="Nahlásiť problém" data-en="Report a problem">Nahlásiť problém</h2>
- <p class="section-lead" data-sk="Snímky obrazovky a údaje zo stránky sa neposielajú: dashboard zobrazuje údaje pacienta." data-en="Screenshots and page data are not sent: the dashboard shows patient data.">Snímky obrazovky a údaje zo stránky sa neposielajú: dashboard zobrazuje údaje pacienta.</p>
- <div class="field">
- <label for="bug-title" data-sk="Čo nefunguje?" data-en="What is not working?">Čo nefunguje?</label>
- <input id="bug-title" type="text" maxlength="120">
- </div>
- <div class="field">
- <label for="bug-desc" data-sk="Ďalšie podrobnosti (nepovinné)" data-en="More details (optional)">Ďalšie podrobnosti (nepovinné)</label>
- <textarea id="bug-desc" rows="3"></textarea>
- </div>
+ <p class="section-lead" data-sk="Napíšte nám e-mail. Neposielajte v ňom, prosím, zdravotné údaje ani dokumenty." data-en="Send us an e-mail. Please do not include health data or documents.">Napíšte nám e-mail. Neposielajte v ňom, prosím, zdravotné údaje ani dokumenty.</p>
  <div class="dialog-actions">
- <button type="button" class="btn" id="bug-cancel" data-sk="Zrušiť" data-en="Cancel">Zrušiť</button>
- <button type="button" class="btn btn-primary" id="bug-submit" disabled data-sk="Odoslať hlásenie" data-en="Send report">Odoslať hlásenie</button>
+ <a class="btn btn-primary" id="bug-mail" href="mailto:podpora@zdravomat.sk" data-sk-href="mailto:podpora@zdravomat.sk" data-en-href="mailto:support@oncofiles.com" data-sk="podpora@zdravomat.sk" data-en="support@oncofiles.com">podpora@zdravomat.sk</a>
+ <button type="button" class="btn" data-action="closeBugReport" data-sk="Zrušiť" data-en="Cancel">Zrušiť</button>
  </div>
- <p id="bug-status" class="form-status" role="status" hidden></p>
- <p class="form-status"><span data-sk="Môžete nám aj napísať na" data-en="You can also write to">Môžete nám aj napísať na</span> <a href="mailto:podpora@zdravomat.sk" data-sk-href="mailto:podpora@zdravomat.sk" data-en-href="mailto:support@oncofiles.com" data-sk="podpora@zdravomat.sk" data-en="support@oncofiles.com">podpora@zdravomat.sk</a>.</p>
  </div>
  <button type="button" class="btn btn-icon dialog-close" data-action="closeBugReport"><svg class="btn-svg" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span class="sr-only" data-sk="Zavrieť" data-en="Close">Zavrieť</span></button>
  </div>

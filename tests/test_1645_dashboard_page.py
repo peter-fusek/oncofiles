@@ -222,12 +222,9 @@ def test_activity_names_an_interrupted_run_only_while_nothing_ran_after_it():
 # ── report a problem ──
 
 
-def test_report_dialog_never_shows_the_server_answer():
-    block = JS[JS.index("var bugReport = null;") :]
-    block = block[: block.index("\n    })();")]
-    send = block[block.index("submitBtn.disabled = true") :]
-    assert "data.error" not in send and "e.message" not in send
-    assert "'Hlásenie sa nepodarilo odoslať. Skúste to znova.'" in block
+def test_report_dialog_is_only_the_support_address():
+    block = JS[JS.index("var bugOverlay = ") :][:700]
+    assert "getElementById('bug-mail').focus()" in block and "fetch(" not in block
     assert HTML.count('data-action="openBugReport"') == 2  # the menu and the footer
     assert "bug-fab" not in HTML + JS
 
