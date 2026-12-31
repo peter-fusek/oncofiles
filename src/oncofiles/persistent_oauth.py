@@ -677,6 +677,10 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
 
         # 1. Static bearer token (Claude Desktop, dev) — implicit admin scope
         if self._bearer_token and hmac.compare_digest(token.encode(), self._bearer_token.encode()):
+            from oncofiles import operator_token_gate
+
+            if operator_token_gate.refused():  # second line behind the gate
+                return None
             _verified_caller_is_admin.set(True)
             _verified_auth_method.set("static_bearer")
             _verified_client_kind.set("bearer")

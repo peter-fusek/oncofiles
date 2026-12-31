@@ -84,7 +84,12 @@ def test_an_in_process_child_never_limits_its_caller(monkeypatch, capsys):
 
 @pytest.fixture
 def defaults(monkeypatch):
-    for name in ("RATE_LIMIT_ENABLED", "TRUSTED_PROXIES", "PDF_RENDER_ISOLATION"):
+    for name in (
+        "RATE_LIMIT_ENABLED",
+        "TRUSTED_PROXIES",
+        "PDF_RENDER_ISOLATION",
+        "OPERATOR_TOKEN_PUBLIC",
+    ):
         monkeypatch.delenv(name, raising=False)
     for name, value in {
         "MCP_OAUTH_ALLOW_UNBOUND": False,
@@ -104,6 +109,7 @@ LOOSENED = {
     "RATE_LIMIT_ENABLED": "false",
     "TRUSTED_PROXIES": "127.0.0.1/32, 0.0.0.0/0",
     "PDF_RENDER_ISOLATION": "off",
+    "OPERATOR_TOKEN_PUBLIC": "true",
     "MCP_OAUTH_ALLOW_UNBOUND": True,
     "MCP_OAUTH_EXTRA_REDIRECT_URIS": ("https://agent.example.invalid/cb",),
     "CLOUD_AI_ENABLED": True,
@@ -141,7 +147,7 @@ def test_every_switch_has_a_case():
 @pytest.mark.parametrize("name", LOOSENED)
 def test_a_loosened_switch_is_named_without_its_value(defaults, monkeypatch, caplog, name):
     value = LOOSENED[name]
-    if name in ("RATE_LIMIT_ENABLED", "TRUSTED_PROXIES", "PDF_RENDER_ISOLATION"):
+    if isinstance(value, str) and name.isupper() and name not in vars(config):
         monkeypatch.setenv(name, value)
     else:
         monkeypatch.setattr(config, name, value)

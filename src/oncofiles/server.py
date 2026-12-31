@@ -2787,6 +2787,11 @@ class _OncofilesMCP(FastMCP):
             return str(base) if base else None
 
         app.user_middleware.append(Middleware(SkConnectorMiddleware, origin_getter=_oauth_origin))
+        # The operator token counts only from the server itself: outermost,
+        # before any credential check or rate-limit class reads the header
+        from oncofiles.operator_token_gate import OperatorTokenGate
+
+        app.user_middleware.insert(0, Middleware(OperatorTokenGate))
         # #1281: an unhandled exception is answered by Starlette's outermost
         # ServerErrorMiddleware, outside SecurityHeadersMiddleware; its handler
         # gives that 500 the same body as before plus the error headers
