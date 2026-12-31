@@ -219,8 +219,10 @@ def test_curated_reason_code_helper_returns_only_reason_codes():
     defaults = [a for a in _literal_args(path, "_reason_code", 1) if a is not None]
     assert all(a in REASONS for a in defaults)
     # the codes its callers pass through keep their name (infra greps them)
-    release_codes = [c for c in _literal_args(path, "release", 0) if c is not None]
-    assert release_codes and all(c in REASONS for c in release_codes)
+    # (since #1700 a refused start answers them as literals, the slot helper frees the slot)
+    assert {"no_birth_date", "pre_store_failed"} <= set(REASONS)
+    text = path.read_text()
+    assert '{"error": "no_birth_date"}' in text and '"error": "pre_store_failed"' in text
 
 
 def test_curated_passed_through_refusal_codes_are_reason_codes():
