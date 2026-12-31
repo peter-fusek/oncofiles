@@ -130,9 +130,7 @@ async def test_legacy_manual_row_labelled_machine_is_locked(db):
         ClinicalRecord(patient_id=PRIMARY_TEST_UUID, record_type="lab", param="CEA",
                        value_num=3.1, unit="ng/mL", source="manual")
     )  # fmt: skip
-    row = await _row(db, stored.id)
-    if row["verification"] != "machine":
-        pytest.skip("insert no longer defaults to machine (#1387)")
+    await _set(db, stored.id, verification="machine", extracted_by=None)
     assert (await _update(db, stored.id, value_num=9.9))["error"] == "use_correct_fact"
 
 
