@@ -234,9 +234,19 @@ async def _unread_rows(
     )
     if source is None or not source.birth_dates:
         return keep, {}
-    unread = [r for r in rows if r.get("verification") == "machine" and not _read_again(r, facts)]
+    machine = [r for r in rows if r.get("verification") == "machine"]
+    unread = [r for r in machine if not _read_again(r, facts)]
+    left_out = {r["id"] for r in unread}
+    values = {(f.get("code"), f.get("value_num"), f.get("value_text")) for f in facts}
+    # read again, but the same value is not among the new ones: a person looks
+    replaced = Counter(
+        r["code"]
+        for r in machine
+        if r["id"] not in left_out
+        and (r["code"], r.get("value_num"), r.get("value_text")) not in values
+    )
     if not unread:
-        return keep, {}
+        return keep, {"replaced_by_other_value": dict(sorted(replaced.items()))} if replaced else {}
     vocab = Vocabulary.from_rows(await db.fact_code_vocabulary())
     for r in unread:
         held = _blocked({**r, "metadata": _meta(r.get("metadata_json"))}, others)
@@ -245,7 +255,11 @@ async def _unread_rows(
             kept[r["code"]] += 1
         else:
             dropped[r["code"]] += 1
-    report = {"kept_missing_in_rerun": kept, "dropped_missing_in_rerun": dropped}
+    report = {
+        "kept_missing_in_rerun": kept,
+        "dropped_missing_in_rerun": dropped,
+        "replaced_by_other_value": replaced,
+    }
     return keep, {k: dict(sorted(c.items())) for k, c in report.items() if c}
 
 
@@ -279,7 +293,7 @@ async def plan_document(
     return {
         "facts": to_store,
         "keep": keep,
-        "rerun": rerun,  # machine rows the new run did not read: {what: {code: n}}
+        "rerun": rerun,  # machine rows left out or read with another value: {what: {code: n}}
         "skipped": dict(sorted(skipped.items())),
         "would_store": dict(sorted(Counter(f["verification"] for f in to_store).items())),
     }

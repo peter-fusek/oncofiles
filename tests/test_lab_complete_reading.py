@@ -221,3 +221,29 @@ async def test_an_old_row_stays_only_with_what_is_known_today(db, vocab, change,
     source = None if change is None else replace(SOURCE, **{"pages": {1: page}, **change})
     plan = await lab_store.plan_document(db, **where, facts=[], source=source)
     assert bool(plan["keep"]) is stays
+
+
+async def test_the_report_names_rows_replaced_by_another_value(db):
+    """A row read again with another value goes; its code is in the report."""
+
+    def fact(code, num, text=None):
+        return {"code": code, "param": code, "category": "tumor_marker", "value_num": num,
+                "value_text": text, "occurred_at": "2031-05-03", "page_number": 1,
+                "evidence": f"{code} {text or num}", "verification": "machine",
+                "metadata": {}}  # fmt: skip
+
+    await db.db.execute(
+        "INSERT INTO documents (id, file_id, filename, original_filename, patient_id) "
+        "VALUES (9402, 'f9402', 'a.pdf', 'a.pdf', ?)",
+        (PRIMARY_TEST_UUID,),
+    )
+    await db.db.commit()
+    source = replace(SOURCE, pages={1: "3.5.2031"})
+    ids = {"patient_id": PRIMARY_TEST_UUID, "document_id": 9402}
+    await lab_store.store_document(
+        db, **ids, facts=[fact("CEA", None, "negat"), fact("ALB", 41.5)], birth_dates=DOB
+    )
+    new = [fact("CEA", 6.5), fact("ALB", 41.5)]
+    plan = await lab_store.plan_document(db, **ids, facts=new, source=source)
+    assert plan["rerun"] == {"replaced_by_other_value": {"CEA": 1}}
+    assert "negat" not in str(plan["rerun"])
