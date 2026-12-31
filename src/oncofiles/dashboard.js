@@ -4535,6 +4535,12 @@
         if (btn) btn.disabled = false;
       }
       await loadRulesCard();
+      // the result line goes after a while, and an empty card with it
+      setTimeout(function () {
+        if (rulesArmed) return;
+        rulesStatus('', '');
+        renderRulesCard(rulesData);
+      }, 8000);
     }
 
     function confirmAgentRule(id, btn) { return decideAgentRule('confirm', id, btn); }
