@@ -1,11 +1,17 @@
-"""Dry run: administrative events printed in documents (#1674 step 4).
+"""Administrative events printed in documents (#1674): the operator jobs.
 
 ``curated_admin_extract_preview`` reads explicit curated documents with the
 LOCAL model (``curated.llm_extract_admin``) and reports counts and codes only:
 how many events per kind and action, which dates were printed, what the
 verifier dropped and how each event relates to the ones already in the record.
-Never a date, a name or a quote. It writes NOTHING and there is no write
-variant; that needs the maintainer's decision after this dry run.
+Never a date, a name or a quote. It writes NOTHING.
+
+``curated_admin_extract`` (dry run by default) keeps the same events as
+SUGGESTIONS (``admin_suggestions``): they wait on the dashboard card and only a
+person's confirmation puts one into the record. A real run needs a known birth
+date and the sealing key, makes a pre-store copy first, holds the patient lock,
+keeps nothing of a document with a page not assessed and leaves one
+``activity_log`` row (ids, counts, keyed caller hash).
 
 The bar is the one of ``tools.exercise_extract``: admin-only operator tool,
 ``patient_slug`` required, at most ``ADMIN_MAX_DOCS`` ids, one background job
@@ -16,6 +22,7 @@ whole job local-only, page text only through ``tools.curated._doc_work``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -32,7 +39,9 @@ logger = logging.getLogger(__name__)
 
 ADMIN_MAX_DOCS = 10
 KIND_PREVIEW = "admin_preview"
+KIND_WRITE = "admin_extract"
 _ANNOTATIONS = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}
+_WRITE_ANNOTATIONS = {**_ANNOTATIONS, "readOnlyHint": False, "idempotentHint": True}
 _ENTRY_KEYS = (
     "pages", "pages_not_assessed", "error_kinds", "candidates", "kept", "dropped", "seconds",
     "bad_answers_masked", "dropped_quotes_masked",
@@ -82,7 +91,7 @@ def _entry(w: cur._DocWork, stored: list[dict]) -> dict:
 
 def _totals(report: list[dict]) -> dict:
     out: dict = {"documents": len(report)}
-    for key in ("events", "dates", "against_record", "dropped"):
+    for key in ("events", "dates", "against_record", "dropped", "suggestions"):
         total: Counter = Counter()
         for r in report:
             total.update(r.get(key) or {})
@@ -93,64 +102,116 @@ def _totals(report: list[dict]) -> dict:
     return out
 
 
-async def _admin_job(db, pid: str, docs: list[dict], skipped: list[dict]) -> None:
-    from oncofiles.curated import llm, llm_extract_call
+async def _keep(db, pid: str, w: cur._DocWork, entry: dict, extracted_by: str) -> None:
+    from oncofiles import admin_suggestions
+
+    if w.out is None or entry.get("result") != "previewed":
+        return
+    if w.out["pages_not_assessed"]:
+        entry.update(result="skipped", reason="page_not_assessed")
+        return
+    entry["suggestions"] = await admin_suggestions.suggest(
+        db, patient_id=pid, document_id=w.d["id"], items=w.out["items"], extracted_by=extracted_by
+    )
+    entry["result"] = "stored"
+
+
+async def _admin_job(
+    db, pid: str, docs: list[dict], skipped: list[dict], *, write: bool = False
+) -> None:
+    from oncofiles.curated import llm, llm_extract_call, verifier
     from oncofiles.curated.llm_extract_admin import EXTRACTOR_VERSION
 
     started = time.monotonic()
     job = cur._reocr_jobs[pid]
     report: list[dict] = list(skipped)
     try:
-        cfg = llm_extract_call.settings()
-        births = await cur._all_birth_dates(db, pid)
-        stored = await db.admin_event_rows(patient_id=pid)
-        works = [await _admin_work(db, pid, d, births, cfg=cfg) for d in docs]
-        tasks = cur._start_extractions(works, parallel=1, hold_until_consumed=False)
-        try:
-            for w in works:
-                await cur._wait_done(w)
-                report.append(_entry(w, stored))
-                w.consumed.set()
-        finally:
-            for w in works:
-                w.consumed.set()
-            for t in tasks:
-                t.cancel()
+        async with cur.patient_lock(pid) if write else contextlib.nullcontext():
+            cfg = llm_extract_call.settings()
+            births = await cur._all_birth_dates(db, pid)
+            if write:
+                verifier.require_dob_for_write(births)
+            stored = await db.admin_event_rows(patient_id=pid)
+            extracted_by = f"{EXTRACTOR_VERSION}/{llm.model_for('extract_admin')}"
+            works = [await _admin_work(db, pid, d, births, cfg=cfg) for d in docs]
+            tasks = cur._start_extractions(works, parallel=1, hold_until_consumed=write)
+            try:
+                for w in works:
+                    await cur._wait_done(w)
+                    entry = _entry(w, stored)
+                    if write:
+                        await _keep(db, pid, w, entry, extracted_by)
+                    report.append(entry)
+                    w.consumed.set()
+            finally:
+                for w in works:
+                    w.consumed.set()
+                for t in tasks:
+                    t.cancel()
         job.update(state="done", report={
-            "dry_run": True, "extractor": EXTRACTOR_VERSION,
+            "dry_run": not write, "extractor": EXTRACTOR_VERSION,
             "model": llm.model_for("extract_admin"), "settings": cfg.report(),
             "dob_known": bool(births), "stored_events": len(stored),
             "timing": cur._timing(started, report, 1),
             "totals": _totals(report), "documents": report,
         })  # fmt: skip
     except Exception as exc:
-        logger.exception("admin extraction preview failed")
+        logger.exception("admin extraction failed")
         job.update(state="failed", error=type(exc).__name__, report={"documents": report})
     finally:
         job["finished_at"] = datetime.now(UTC).isoformat()
+        if write:
+            await _audit(db, pid, job)
 
 
-async def curated_admin_extract_preview(
-    ctx: Context, document_ids: list[int], patient_slug: str | None = None
-) -> str:
-    """DRY RUN (admin): which administrative events (sick leave, benefit
-    decision, disability assessment, insurance) the LOCAL model reads from
-    documents (#1674), checked by a generic verifier. Writes NOTHING.
+async def _audit(db, pid: str, job: dict) -> None:
+    """One activity_log row per REAL run: ids and counts, never a date or a quote."""
+    from oncofiles.models import ActivityLogEntry
 
-    Per document counts and codes only: events per kind and action, which dates
-    were printed, what was dropped and why, and how each event relates to the
-    saved ones (``against_record``: matches, adds_date, differs, new); never a
-    date, a name or a quote. Explicit ``document_ids`` (max 10),
-    ``patient_slug`` required. Runs in the background; poll
-    curated_reocr_status (kind ``admin_preview``).
-    """
+    totals = (job.get("report") or {}).get("totals") or {}
+    given = {k: job.get(k) for k in ("caller_email_hash", "pre_store", "started_at")}
+    given["document_ids"] = [d["document_id"] for d in job["documents"]]
+    try:
+        await db.insert_activity_log(ActivityLogEntry(
+            patient_id=pid, session_id="curated-admin", agent_id=str(job["actor"]),
+            tool_name="curated_admin_extract", input_summary=json.dumps(given),
+            output_summary=json.dumps({"state": job["state"],
+                                       "suggestions": totals.get("suggestions") or {}}),
+            status="ok" if job["state"] == "done" else "error", error_message=job.get("error"),
+            tags=json.dumps(["curated", "admin", "real", "pre-store"]),
+        ))  # fmt: skip
+    except Exception:
+        logger.exception("could not write the activity_log row of an admin extraction")
+
+
+async def _before_write(db, pid: str, job: dict) -> str | None:
+    """What a real run needs first; a reason code = refused, nothing written."""
+    from oncofiles import secrets_keys
+    from oncofiles.pre_store import PreStoreError, make_copy
+
+    if not await cur._all_birth_dates(db, pid):
+        return "no_birth_date"
+    try:
+        secrets_keys.admin_event_key()
+    except Exception:  # noqa: BLE001 - no key: the words could not be sealed
+        return "source_key_missing"
+    try:
+        job["pre_store"] = await asyncio.to_thread(make_copy, db, "admin")
+    except Exception as exc:  # noqa: BLE001
+        reason = str(exc) if isinstance(exc, PreStoreError) else type(exc).__name__
+        logger.error("admin extraction: pre-store copy failed (%s): refused", reason)
+        return "pre_store_failed"
+    return None
+
+
+async def _start(ctx: Context, document_ids, patient_slug, *, write: bool) -> str:
     from oncofiles import llm_usage
     from oncofiles.cloud_guard import local_only
     from oncofiles.curated import llm
     from oncofiles.tools._helpers import _require_admin_or_raise
 
     try:
-        _require_admin_or_raise("curated_admin_extract_preview")
+        _require_admin_or_raise("curated_admin_extract")
     except ValueError:
         return json.dumps({"error": "forbidden"})
     if not llm.configured():
@@ -175,19 +236,64 @@ async def curated_admin_extract_preview(
     if not docs:
         return json.dumps({"status": "nothing to do", "documents": skipped})
     if (cur._reocr_jobs.get(pid, {}).get("state") == "running"
-            or cur._runs.get(pid, {}).get("state") == "running"):  # fmt: skip
+            or cur._runs.get(pid, {}).get("state") == "running"
+            or (write and cur.patient_lock(pid).locked())):  # fmt: skip
         return json.dumps({"error": "busy"})
+    previous = cur._reocr_jobs.get(pid)
     cur._reocr_jobs[pid] = job = {
-        "state": "running", "kind": KIND_PREVIEW, "dry_run": True,
+        "state": "running", "kind": KIND_WRITE if write else KIND_PREVIEW, "dry_run": not write,
         "started_at": datetime.now(UTC).isoformat(), "actor": "mcp",
         "caller_email_hash": caller_email_hash(_caller_email()),
         "documents": [{"document_id": d["id"], "category": d.get("category")} for d in docs],
     }  # fmt: skip
+    if write and (refusal := await _before_write(db, pid, job)):
+        if previous is not None:
+            cur._reocr_jobs[pid] = previous
+        else:
+            cur._reocr_jobs.pop(pid, None)
+        return json.dumps({"error": refusal})
     # the task copies this context: the WHOLE job is local-only
     with local_only("curated admin extraction"), llm_usage.patient_scope(pid):
-        job["task"] = asyncio.create_task(_admin_job(db, pid, docs, skipped))
+        job["task"] = asyncio.create_task(_admin_job(db, pid, docs, skipped, write=write))
     return json.dumps({k: v for k, v in job.items() if k != "task"}, ensure_ascii=False)
+
+
+async def curated_admin_extract_preview(
+    ctx: Context, document_ids: list[int], patient_slug: str | None = None
+) -> str:
+    """DRY RUN (admin): which administrative events (sick leave, benefit
+    decision, disability assessment, insurance) the LOCAL model reads from
+    documents (#1674), checked by a generic verifier. Writes NOTHING.
+
+    Per document counts and codes only: events per kind and action, which dates
+    were printed, what was dropped and why, and how each event relates to the
+    saved ones (``against_record``: matches, adds_date, differs, new); never a
+    date, a name or a quote. Explicit ``document_ids`` (max 10),
+    ``patient_slug`` required. Runs in the background; poll
+    curated_reocr_status (kind ``admin_preview``).
+    """
+    return await _start(ctx, document_ids, patient_slug, write=False)
+
+
+async def curated_admin_extract(
+    ctx: Context, document_ids: list[int], patient_slug: str | None = None, dry_run: bool = True
+) -> str:
+    """Read administrative events (sick leave, benefit decision, disability
+    assessment, insurance) from documents with the LOCAL model and offer them
+    for confirmation (admin, #1674).
+
+    dry_run=true (default) is the preview and writes nothing. dry_run=false
+    keeps each event as a SUGGESTION on the dashboard card, one per event with
+    every document that prints it; the record itself changes only when the
+    person confirms it there. An event the record holds, or one decided before,
+    is not suggested again. Makes a verified safety copy of the database first
+    (no copy, no write). Explicit ``document_ids`` (max 10), ``patient_slug``
+    required. Runs in the background; poll curated_reocr_status (kind
+    ``admin_extract``). Counts and codes only.
+    """
+    return await _start(ctx, document_ids, patient_slug, write=not dry_run)
 
 
 def register(mcp):
     mcp.tool(annotations=_ANNOTATIONS)(curated_admin_extract_preview)
+    mcp.tool(annotations=_WRITE_ANNOTATIONS)(curated_admin_extract)

@@ -4128,6 +4128,7 @@
       invalid_item: ['Takto to uložiť nejde. Skontrolujte hodnotu, jednotku a dátum.', 'That cannot be saved. Check the value, unit and date.']
     };
     var HF_CONFIRMED_LABEL = ['povedané v rozhovore, potvrdené vami', 'said in a conversation, confirmed by you'];
+    var HF_CONFIRMED_DOC_LABEL = ['prečítané z dokumentu, potvrdené vami', 'read from a document, confirmed by you'];
 
     function hfStatus(sk, en) {
       var el = document.getElementById('hf-confirm-status');
@@ -4215,6 +4216,46 @@
         if (until) parts.push((i ? 'until ' : 'do ') + until);
         if (a.issued_by) parts.push((i ? 'issued by ' : 'vystavil/a ') + a.issued_by);
         return parts.join(', ');
+      });
+    }
+
+    /** The periods of a kind in plain words, e.g. "od 5. 4. 2031 do 19. 4. 2031". [sk, en] */
+    function hfPeriodsText(periods) {
+      return [0, 1].map(function (i) {
+        return (periods || []).map(function (p) {
+          var from = p.valid_from ? (i ? 'from ' : 'od ') + dayBoth(p.valid_from)[i] : (i ? 'start unknown' : 'začiatok nepoznáme');
+          var until = p.valid_until ? (i ? 'until ' : 'do ') + dayBoth(p.valid_until)[i] : (i ? 'end unknown' : 'koniec nepoznáme');
+          return from + ' ' + until;
+        }).join('; ');
+      });
+    }
+
+    /** An event read from a document (#1674): the printed words, what would
+     *  change in the record when it contradicts it, and every document. */
+    function hfDocumentLines(row, doc) {
+      function line(cls, sk, en) {
+        var el = document.createElement('span');
+        el.className = cls;
+        row.appendChild(setI18n(el, sk, en));
+        return el;
+      }
+      if (doc.evidence) line('members-times hf-conflict', 'V dokumente: „' + doc.evidence + '“', 'In the document: “' + doc.evidence + '”');
+      if (doc.changes_record) {
+        var before = hfPeriodsText(doc.changes_record.before);
+        var after = hfPeriodsText(doc.changes_record.after);
+        line('hf-flag', 'nesedí so záznamom', 'does not match the record');
+        line('members-times hf-conflict',
+          'V zázname je teraz: ' + before[0] + '. Po potvrdení bude: ' + after[0] + '.',
+          'The record now says: ' + before[1] + '. After you confirm: ' + after[1] + '.');
+      }
+      var links = document.createElement('span');  // no i18n of its own: it only holds buttons
+      links.className = 'members-actions';
+      row.appendChild(links);
+      (doc.sources || []).forEach(function (s) {
+        links.appendChild(hfButton(
+          ['Otvoriť dokument' + (s.page ? ' (s. ' + s.page + ')' : ''),
+           'Open the document' + (s.page ? ' (p. ' + s.page + ')' : '')],
+          'openDocById|' + String(s.document_id)));
       });
     }
 
@@ -4307,7 +4348,8 @@
         src.className = 'members-times';
         var client = HF_CLIENT_TEXT[it.client_kind] || HF_CLIENT_TEXT.other;
         var day = dayBoth(it.saved_day);
-        setI18n(src,
+        if (it.document) setI18n(src, 'Prečítané z dokumentu, neoverené, ' + day[0], 'Read from a document, not verified, ' + day[1]);
+        else setI18n(src,
           (it.admin ? 'Povedané' : kind[0] + ', povedané') + ' v rozhovore, neoverené, uložil ' + client[0] + ' ' + day[0],
           (it.admin ? 'Said' : kind[1] + ', said') + ' in a conversation, not verified, saved by ' + client[1] + ' ' + day[1]);
         row.appendChild(src);
@@ -4338,6 +4380,7 @@
           }
           row.appendChild(conflict);
         }
+        if (it.document) hfDocumentLines(row, it.document);
         var actions = document.createElement('span');
         actions.className = 'members-actions';
         actions.appendChild(hfButton(['Potvrdiť', 'Confirm'], 'confirmHealthFact|' + it.statement_id));
@@ -4616,7 +4659,8 @@
           hfStatus('Zamietnuté: údaj sa v zázname nepoužije.', 'Dismissed: the value is not used in the record.');
         } else {
           hfDoneNote = true;
-          hfStatus('Uložené: ' + HF_CONFIRMED_LABEL[0] + '.', 'Saved: ' + HF_CONFIRMED_LABEL[1] + '.');
+          var saved = (hfItem(req.statement_id) || {}).document ? HF_CONFIRMED_DOC_LABEL : HF_CONFIRMED_LABEL;
+          hfStatus('Uložené: ' + saved[0] + '.', 'Saved: ' + saved[1] + '.');
         }
         if (resp.ok) hfEditing = null;
       } catch (e) {

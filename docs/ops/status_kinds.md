@@ -86,7 +86,8 @@ registry keeps only the patient's latest record, so the next job replaces it.
 | `video_audio` | `curated_video_audio` with `dry_run=false` (refused while local speech-to-text is off) | write-capable | yes | yes | `curated_reocr_status` while the record is in memory (no `curated_runs` row). One `activity_log` row when it ends |
 | `exercise_preview` | `curated_exercise_extract_preview`; `curated_exercise_extract` with `dry_run=true` | dry | no | no | `curated_reocr_status`, in memory only. Nothing is stored |
 | `exercise_extract` | `curated_exercise_extract` with `dry_run=false` | write-capable | yes | yes | `curated_reocr_status` while the record is in memory. One `activity_log` row when it ends |
-| `admin_preview` | `curated_admin_extract_preview` | dry | no | no | `curated_reocr_status`, in memory only. Nothing is stored |
+| `admin_preview` | `curated_admin_extract_preview`; `curated_admin_extract` with `dry_run=true` | dry | no | no | `curated_reocr_status`, in memory only. Nothing is stored |
+| `admin_extract` | `curated_admin_extract` with `dry_run=false`: stores suggestions for the dashboard card, never an event of the record | write-capable | yes | yes | `curated_reocr_status` while the record is in memory. One `activity_log` row when it ends |
 
 A retract with `dry_run=true` registers no job. It answers at once and has no
 kind. The same holds for `curated_video_audio` with `dry_run=true`: it reads

@@ -513,6 +513,7 @@ _SPECS: dict[str, _Spec] = {
     "admin_event_action": _from("oncofiles.admin_events", "ACTIONS"),
     "admin_event_form": _from("oncofiles.admin_events", "FORMS"),
     "admin_event_status": _from("oncofiles.admin_events", "STATUSES"),
+    "admin_suggestion_state": _from("oncofiles.admin_suggestions", "STATES"),
     # direct-to-consumer genetics (#1455, personal use)
     "dtc_provider": _from("oncofiles.dtc_genetics", "PROVIDERS"),
     "dtc_status": _from("oncofiles.dtc_genetics", "STATUSES"),
@@ -680,6 +681,9 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("chat_statements", "confirmation_state"): "chat_confirmation_state",
     ("chat_statements", "confirmed_channel"): "chat_confirmed_channel",
     ("chat_statements", "document_relation"): "chat_document_relation",
+    ("admin_event_suggestions", "kind"): "admin_event_kind",
+    ("admin_event_suggestions", "action"): "admin_event_action",
+    ("admin_event_suggestions", "state"): "admin_suggestion_state",
     ("admin_events", "kind"): "admin_event_kind",
     ("admin_events", "action"): "admin_event_action",
     ("admin_events", "document_form"): "admin_event_form",
@@ -1314,6 +1318,11 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
     "admin_event_status": {
         "active": ("Platné", "Active"),
         "retracted": ("Stiahnuté", "Withdrawn"),
+    },
+    "admin_suggestion_state": {
+        "open": ("Čaká na potvrdenie", "Waiting for confirmation"),
+        "accepted": ("Potvrdené", "Confirmed"),
+        "dismissed": ("Zamietnuté", "Dismissed"),
     },
     "chat_statement_kind": {
         "lab_result": ("Laboratórny výsledok", "Lab result"),

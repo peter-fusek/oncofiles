@@ -164,6 +164,11 @@ TABLES: dict[str, tuple[str, str]] = {
         "sick leave and other administrative events (#1674): what happened, as said or "
         "printed; the current state is derived at read time; text AES-GCM sealed",
     ),
+    "admin_event_suggestions": (
+        _A,
+        "administrative events read from documents (#1674), waiting for a person or decided; "
+        "never part of the record; the printed words AES-GCM sealed",
+    ),
     "artifact_versions": (
         _A,
         "append-only artifact versions (#1408); the optional source text AES-GCM sealed",

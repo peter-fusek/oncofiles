@@ -45,9 +45,10 @@ AUTO_SUFFIX = "-auto.db"
 # erase: #856 erasure of a patient on request (the copy is made before any row goes);
 # auto: #1137 automatic post-filing extraction (one copy per pass, before its first write);
 # exercise: #1353 exercise programs from visit transcripts (a manual kind: shared KEEP)
-JOBS = ("reread", "reocr", "clinical", "restore", "lab", "erase", "auto", "exercise")
+# admin: #1674 administrative events suggested from documents (a manual kind)
+JOBS = ("reread", "reocr", "clinical", "restore", "lab", "erase", "auto", "exercise", "admin")
 NAME_RE = re.compile(
-    r"oncofiles-\d{8}T\d{12}Z-(?:reread|reocr|clinical|restore|lab|erase|auto|exercise)\.db"
+    r"oncofiles-\d{8}T\d{12}Z-(?:reread|reocr|clinical|restore|lab|erase|auto|exercise|admin)\.db"
 )
 # #856: an erase copy holds the erased patient's rows; it is removed once older
 # than this (maintainer decision 2026-11-26), so /privacy's "within 30 days" holds.

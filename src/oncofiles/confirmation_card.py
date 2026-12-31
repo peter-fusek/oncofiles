@@ -38,6 +38,10 @@ text ``health_record_summary`` already gives the owner, sanitised by
 Administrative events (#1674: a sick leave, a benefit decision …) wait in the
 same list, with ``admin`` = what happened and the two dates; ``correct`` then
 takes ``valid_from`` / ``valid_until``. The same step-up, nonce and routes.
+Events the local model read from documents (``admin_suggestions``) wait here
+too, with ``document`` = the printed words, the documents and, when the event
+contradicts the record, the periods before and after. They are not part of the
+record until the person confirms.
 
 Gating follows the MCP tools exactly (:func:`hidden`): ``HEALTH_FACTS_ENABLED``
 off, or ``HEALTH_FACTS_ALLOWED_EMAILS`` set without the session's account =
@@ -50,7 +54,7 @@ import json
 import logging
 from dataclasses import dataclass
 
-from oncofiles import admin_events, chat_store, chat_tidy
+from oncofiles import admin_events, admin_suggestions, chat_store, chat_tidy
 from oncofiles import health_facts as hf
 from oncofiles.chat_store import ChatStoreError
 
@@ -213,12 +217,15 @@ async def pending(db, patient_id: str) -> dict:
         if r["verification"] == "unverified"
     ]  # fmt: skip
     waiting.sort(key=lambda r: (r.get("created_at") or "", r["id"]), reverse=True)
+    printed = await admin_suggestions.pending(db, patient_id)
     codes = {r["code"]: r for r in await db.fact_code_vocabulary()}
     items = [
         _admin_item(r, patient_id) if "event_uuid" in r else await _item(db, patient_id, r, codes)
         for r in waiting[:PENDING_MAX]
     ]
-    return {"items": items, "omitted": max(0, len(waiting) - PENDING_MAX)}
+    items = [*printed, *items]
+    total = len(printed) + len(waiting)
+    return {"items": items[:PENDING_MAX], "omitted": max(0, total - PENDING_MAX)}
 
 
 # ── a decision ─────────────────────────────────────────────────────────────
@@ -297,6 +304,7 @@ class Prepared:
     correction: dict | None
     corrections_digest: str
     admin_row: dict | None = None  # an administrative event (#1674)
+    suggested: bool = False  # ... read from a document, not in the record yet
 
 
 async def prepare(
@@ -345,9 +353,13 @@ async def _prepare_admin(
     from oncofiles.tools.health_facts import _tidy_context
 
     row = await db.admin_event_by_uuid(patient_id=patient_id, event_uuid=event_uuid)
-    if row is None or row["status"] != "active":
+    suggested = False
+    if row is None:
+        row = await db.admin_suggestion_by_uuid(patient_id=patient_id, suggestion_uuid=event_uuid)
+        suggested = row is not None
+    if row is None or (not suggested and row["status"] != "active"):
         raise CardError("not_found", 404)
-    if row["verification"] != "unverified":
+    if row["state"] != "open" if suggested else row["verification"] != "unverified":
         raise CardError("already_decided", 409)
     if expected_version is not None and row["version"] != expected_version:
         raise CardError("conflict", 409, current_version=row["version"])
@@ -367,6 +379,7 @@ async def _prepare_admin(
         correction=dates,
         corrections_digest=step_up.corrections_digest(corrections),
         admin_row=row,
+        suggested=suggested,
     )
 
 
@@ -388,11 +401,16 @@ async def apply(db, patient_id: str, prepared: Prepared, *, agent: str) -> dict:
     Any listed caregiver of the record may decide (the route's ACL)."""
     statement_id = prepared.statement_id
     if prepared.admin_row is not None:
-        if not await admin_events.review(
+        store = admin_suggestions if prepared.suggested else admin_events
+        if not await store.review(
             db, patient_id=patient_id, row=prepared.admin_row, action=prepared.action,
             dates=prepared.correction, agent=agent,
         ):  # fmt: skip
-            now = await db.admin_event_by_uuid(patient_id=patient_id, event_uuid=statement_id)
+            now = await db.admin_event_by_uuid(
+                patient_id=patient_id, event_uuid=statement_id
+            ) or await db.admin_suggestion_by_uuid(
+                patient_id=patient_id, suggestion_uuid=statement_id
+            )
             raise CardError("conflict", 409, current_version=(now or {}).get("version"))
         logger.info("confirmation card: action=%s admin event", prepared.action)
         return {"statement_id": statement_id, "result": _STATE_OF[prepared.action], "fact": None,

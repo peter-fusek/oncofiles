@@ -675,10 +675,7 @@ def _card_html() -> str:
 def test_card_markup_is_bilingual_hidden_and_not_app_only():
     assert re.search(r'<section [^>]*id="hf-confirm-card" hidden[^>]*>', HTML)
     card = _card_html()
-    assert (
-        'data-sk="Údaje od AI asistenta na potvrdenie" '
-        'data-en="Values from your AI assistant to confirm"' in card
-    )
+    assert 'data-sk="Údaje na potvrdenie" data-en="Values to confirm"' in card
     assert 'data-sk="Potvrďte svoju identitu"' in card
     pos = HTML.index('id="hf-confirm-card"')
     before = HTML[:pos]
@@ -742,7 +739,7 @@ def test_demo_twin_is_invented():
     # #1591: no card in the public demo while the feature is off or limited
     assert demo_dashboard.build([], "0", features={})["health_facts_pending"] is None
     twin = demo_dashboard.build([], "0", features={"health_facts": True})["health_facts_pending"]
-    assert [bool(it.get("admin")) for it in twin["items"]] == [True, False, False]  # #1674
+    assert [bool(it.get("admin")) for it in twin["items"]] == [True, False, False, True]  # #1674
     for it in twin["items"]:
         assert (it.get("date") or it["admin"]["event_date"]).startswith("2027") and it[
             "saved_day"
