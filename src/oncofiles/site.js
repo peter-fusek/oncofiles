@@ -193,22 +193,13 @@
     }).observe(trial);
   })();
 
-  /* Bug report */
-  function updateBugLink() {
-    var t = encodeURIComponent(document.getElementById('bug-title').value.trim() || 'Website bug report');
-    var body = document.getElementById('bug-desc').value.trim();
-    var parts = ['**Page:** ' + location.href, '**Browser:** ' + navigator.userAgent];
-    if (body) parts.push('\n' + body);
-    document.getElementById('bug-submit').href = 'https://github.com/peter-fusek/oncofiles/issues/new?labels=bug&title=' + t + '&body=' + encodeURIComponent(parts.join('\n'));
-  }
+  /* Report a problem: the support e-mail address, no form (#1686: free text
+     never goes to a public place) */
   function openBug() {
     var o = document.getElementById('bug-overlay');
     if (!o) return;
     o.classList.add('open');
-    document.getElementById('bug-title').value = '';
-    document.getElementById('bug-desc').value = '';
-    updateBugLink();
-    document.getElementById('bug-title').focus();
+    document.getElementById('bug-mail').focus();
   }
   function closeBug() { var o = document.getElementById('bug-overlay'); if (o) o.classList.remove('open'); }
 
@@ -234,7 +225,7 @@
   }
   document.addEventListener('click', function (e) {
     var el = e.target.closest('[data-action]');
-    // the footer link keeps its GitHub href for pages without script
+    // the footer link keeps its mailto href for pages without script
     if (el && el.tagName === 'A' && el.getAttribute('data-action') === 'openBug') e.preventDefault();
     if (el) dispatch(el.getAttribute('data-action'));
     if (e.target.id === 'bug-overlay') closeBug();
@@ -248,9 +239,6 @@
   document.addEventListener('focusout', function () { setTimeout(updateSticky, 0); });
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape') { closeBug(); closeMenu(true); }
-  });
-  document.addEventListener('input', function (e) {
-    if (e.target.id === 'bug-title' || e.target.id === 'bug-desc') updateBugLink();
   });
 
   /* Trial paths: one GET of /api/public-config (no auth, env only).

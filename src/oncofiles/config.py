@@ -552,13 +552,6 @@ CALENDAR_ENABLED: bool = os.environ.get("CALENDAR_ENABLED", "false").lower() in 
     "yes",
 )
 
-# GitHub bug reporting
-GITHUB_TOKEN: str = os.environ.get("GITHUB_TOKEN", "")
-GITHUB_REPO: str = os.environ.get("GITHUB_REPO", "peter-fusek/oncofiles")
-# Dashboard bug reports go ONLY to this repo, and only if GitHub confirms it is
-# private (the dashboard shows patient data). No default: unset = disabled (#621).
-BUG_REPORT_REPO: str = os.environ.get("BUG_REPORT_REPO", "")
-
 
 # Dashboard auth — comma-separated admin emails (see all patients)
 # Non-admin users can still sign in but only see their own patients.

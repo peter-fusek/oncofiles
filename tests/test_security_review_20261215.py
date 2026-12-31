@@ -160,17 +160,6 @@ def test_extract_never_decodes_an_image_bomb(monkeypatch):
     assert out.error.startswith("image_too_large") and not out.text
 
 
-def test_bug_report_text_is_inert_and_capped():
-    text = server._bug_text("```\n@someone #1 ![x](https://evil.example/p.png)\x07", 500)
-    assert "`" not in text and "@someone" not in text and "#1" not in text
-    assert "![" not in text and "](" not in text and "\x07" not in text
-    server._bug_reports.clear()
-    for _ in range(server.BUG_REPORTS_PER_DAY):
-        assert server._bug_report_allowed("reporter-sec@example.test")
-    assert not server._bug_report_allowed("reporter-sec@example.test")
-    assert server._bug_report_allowed("other-sec@example.test")
-
-
 def test_share_codes_are_masked_in_logs():
     assert "ABCD1234" not in app_log.mask_request_path("/api/share-link/ABCD1234")
     record = app_log.RedactFilter()

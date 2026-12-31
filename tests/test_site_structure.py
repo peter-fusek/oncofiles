@@ -956,14 +956,13 @@ def test_every_google_entry_on_home_goes_through_start():
 
 
 def test_no_floating_bug_button_on_public_pages():
-    """U-034 / U-025: the footer link opens the dialog, which warns that the
-    report is public and names the support address."""
+    """U-034 / #1686: the footer link opens the dialog with the support address."""
     for key, text in ALL_PAGES.items():
         assert 'id="bug-fab"' not in text, key
     footer = LANDING[LANDING.index("<footer") : LANDING.index("</footer>")]
     assert 'data-action="openBug"' in footer
-    assert 'data-en="Report a problem (public, on GitHub)"' in footer
-    assert "This report is public on GitHub" in LANDING
+    assert 'data-en="Report a problem"' in footer
+    assert "Please do not include health data or documents." in LANDING
     assert "mailto:support@oncofiles.com" in LANDING and "mailto:podpora@zdravomat.sk" in LANDING
     assert "e.preventDefault();" in SCRIPT
 
