@@ -61,6 +61,24 @@ def _feature_gated_tools_on():
 
 
 @pytest.fixture(scope="session", autouse=True)
+def _operator_token_from_test_clients():
+    """Test clients are not loopback peers, and many tests call with the
+    operator token: they run with ``OPERATOR_TOKEN_PUBLIC=true``.
+    ``tests/test_operator_token_gate.py`` turns the gate on and locks it."""
+    import os
+
+    from oncofiles.operator_token_gate import PUBLIC_ENV
+
+    old = os.environ.get(PUBLIC_ENV)
+    os.environ[PUBLIC_ENV] = "true"
+    yield
+    if old is None:
+        os.environ.pop(PUBLIC_ENV, None)
+    else:
+        os.environ[PUBLIC_ENV] = old
+
+
+@pytest.fixture(scope="session", autouse=True)
 def _pdf_render_in_process():
     """Tests render PDFs / images in-process (``PDF_RENDER_ISOLATION=off``), so
     their monkeypatches of ``extract`` / ``doc_thumbnails`` reach the render;
