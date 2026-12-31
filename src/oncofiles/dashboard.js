@@ -64,7 +64,8 @@
       approveQuarantine: 1, archiveArtifact: 1, askChatSuggestion: 1,
       closeAssistantLink: 1, openAssistantLink: 1, cancelExerciseEdit: 1,
       cancelExerciseLink: 1, cancelHfStepUp: 1, closeBugReport: 1,
-      closeHealthFactCorrection: 1, closeQuickLook: 1, closeWizard: 1, confirmExercise: 1,
+      closeHealthFactCorrection: 1, closeQuickLook: 1, closeWizard: 1, confirmAgentRule: 1,
+      confirmExercise: 1, dismissAgentRule: 1,
       confirmHealthFact: 1, confirmInboxAsIs: 1, confirmReviewAsIs: 1, connectWithings: 1,
       copyAppleHealthToken: 1, copyBuilderKey: 1, copyInboundAddress: 1, copyPublicLink: 1,
       copyText: 1, createAppleHealthToken: 1, createBuilderKey: 1, createPublicLink: 1,
@@ -112,6 +113,8 @@
       approveQuarantine: 1, rejectQuarantine: 1, restoreQuarantine: 1, confirmReviewAsIs: 1,
       confirmInboxAsIs: 1,
       disconnectDrive: 1, downloadPatientExport: 1,
+      // confirming or dismissing a proposed assistant rule writes on the server
+      confirmAgentRule: 1, dismissAgentRule: 1,
       // #1173: invitations write on the server and send mail
       inviteMember: 1, resendMember: 1, revokeMember: 1, decideOffer: 1,
       // #1217 / #1219: the AI-connector switch and the renewal write too
@@ -138,6 +141,8 @@
       confirmExercise: 1, saveExerciseCorrection: 1, saveExerciseLink: 1, unlinkExerciseVideo: 1,
       // #1408: archiving a registered artifact writes
       archiveArtifact: 1,
+      // confirming or dismissing a rule an assistant proposed writes
+      confirmAgentRule: 1, dismissAgentRule: 1,
       // #1557: setting whose record this is writes
       saveRecordSubject: 1,
       // #1024: sendChat is NOT here: in the demo it answers from the scripted
@@ -2124,6 +2129,7 @@
       if (path === '/api/health-facts/pending') return d.health_facts_pending;  // #1562: invented saved facts
       if (path === '/api/apple-health') return d.apple_health;  // #1305: invented import state
       if (path === '/api/exercise-program') return d.exercise_program;  // #1353: invented program
+      if (path === '/api/agent-rules') return d.agent_rules;  // nothing proposed in the demo
       if (path === '/api/visit-brief') return d.visit_brief;  // #1258: invented brief
       if (path === '/api/genetics') return d.genetics;  // #1459: invented DNA test results
       if (path === '/api/artifacts') return d.artifacts;  // #1408: invented registered artifacts
@@ -4416,6 +4422,129 @@
         hideHealthFactsCard();
       }
     }
+
+    // ── Assistant rules to confirm ────────────────────────────────────────
+    // GET /api/agent-rules: {rules, proposed}. A rule an assistant wrote
+    // through MCP is only proposed; the caregiver confirms or dismisses it
+    // here (POST /api/agent-rules/decide with expected_version, second click).
+    var rulesData = null;
+    var rulesArmed = null;
+    var RULE_LABELS = { confirm: ['Potvrdiť pravidlo', 'Confirm rule'], dismiss: ['Zamietnuť pravidlo', 'Dismiss rule'] };
+
+    function rulesStatus(sk, en) {
+      var el = document.getElementById('rules-status');
+      if (!el) return;
+      if (!sk) { el.hidden = true; el.textContent = ''; return; }
+      setI18n(el, sk, en);
+      el.hidden = false;
+    }
+
+    function hideRulesCard() {
+      var card = document.getElementById('rules-card');
+      if (card) card.hidden = true;
+    }
+
+    function renderRulesCard(data) {
+      var card = document.getElementById('rules-card');
+      var list = document.getElementById('rules-list');
+      if (!card || !list) return;
+      var items = (data && data.proposed) || [];
+      var countEl = document.getElementById('rules-count');
+      if (countEl) countEl.textContent = items.length ? '(' + items.length + ')' : '';
+      var status = document.getElementById('rules-status');
+      var said = status && !status.hidden;  // right after a decision the card stays to say so
+      if (!data || isAdminMode || isSharedMode || (!items.length && !said)) { hideRulesCard(); return; }
+      clearEl(list);
+      items.forEach(function (it) {
+        var row = document.createElement('div');
+        row.className = 'members-row';
+        var mark = document.createElement('span');
+        mark.className = 'state-mark progress';  // a hollow ring: not in force yet (the words say it)
+        mark.setAttribute('aria-hidden', 'true');
+        row.appendChild(mark);
+        var name = document.createElement('span');
+        name.className = 'members-email-cell';
+        name.textContent = [it.section, it.title].filter(Boolean).join(' · ') || '–';
+        row.appendChild(name);
+        var when = dayBoth(String(it.updated_at || '').slice(0, 10));
+        var src = document.createElement('span');
+        src.className = 'members-times';
+        setI18n(src, 'Zapísal asistent ' + when[0] + ', neplatí', 'Written by an assistant ' + when[1] + ', not in force');
+        row.appendChild(src);
+        var text = document.createElement('p');
+        text.className = 'rule-text';
+        text.textContent = String(it.text || '');
+        row.appendChild(text);
+        var actions = document.createElement('span');
+        actions.className = 'members-actions';
+        actions.appendChild(hfButton(RULE_LABELS.confirm, 'confirmAgentRule|' + String(it.id) + '|@this'));
+        actions.appendChild(hfButton(RULE_LABELS.dismiss, 'dismissAgentRule|' + String(it.id) + '|@this'));
+        row.appendChild(actions);
+        list.appendChild(row);
+      });
+      card.hidden = false;
+    }
+
+    async function loadRulesCard() {
+      if (!document.getElementById('rules-card')) return;
+      if (isAdminMode || isSharedMode || (!DEMO && !currentPatientId)) { rulesData = null; hideRulesCard(); return; }
+      try {
+        rulesData = await apiFetch('/api/agent-rules');
+        renderRulesCard(rulesData);
+      } catch (e) {
+        rulesData = null;
+        hideRulesCard();
+      }
+    }
+
+    async function decideAgentRule(action, id, btn) {
+      if (isAdminMode || isSharedMode || !currentPatientId) return;
+      var rule = ((rulesData && rulesData.proposed) || []).filter(function (r) { return String(r.id) === String(id); })[0];
+      if (!rule) return;
+      var key = currentPatientId + ':' + action + ':' + String(rule.id);
+      var label = RULE_LABELS[action];
+      if (rulesArmed !== key) {
+        rulesArmed = key;
+        armButton(btn);
+        if (action === 'confirm') rulesStatus('Po potvrdení bude pravidlo platiť pre každého asistenta pripojeného k tomuto záznamu.', 'Once confirmed, the rule is in force for every assistant connected to this record.');
+        else rulesStatus('Zamietnuté pravidlo sa odloží do archívu a nebude platiť.', 'A dismissed rule goes to the archive and is not in force.');
+        setTimeout(function () {
+          if (rulesArmed !== key) return;
+          rulesArmed = null;
+          disarmButton(btn, label[0], label[1]);
+          rulesStatus('', '');
+        }, 6000);
+        return;
+      }
+      rulesArmed = null;
+      if (btn) { btn.classList.remove('armed'); btn.disabled = true; }
+      try {
+        var resp = await fetch('/api/agent-rules/decide', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ patient_id: currentPatientId, rule_id: rule.id, expected_version: rule.version, action: action })
+        });
+        if (resp.status === 401) { logout(); return; }
+        if (resp.status === 409) rulesStatus('Pravidlo sa medzitým zmenilo; zobrazuje sa aktuálne znenie.', 'The rule changed in the meantime; the current wording is shown.');
+        else if (!resp.ok) rulesStatus('Nepodarilo sa to uložiť. Skúste to znova.', 'That could not be saved. Try again.');
+        else if (action === 'confirm') rulesStatus('Pravidlo je potvrdené a platí.', 'The rule is confirmed and in force.');
+        else rulesStatus('Pravidlo je zamietnuté.', 'The rule is dismissed.');
+      } catch (e) {
+        rulesStatus('Nepodarilo sa to uložiť. Skúste to znova.', 'That could not be saved. Try again.');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+      await loadRulesCard();
+      // the result line goes after a while, and an empty card with it
+      setTimeout(function () {
+        if (rulesArmed) return;
+        rulesStatus('', '');
+        renderRulesCard(rulesData);
+      }, 8000);
+    }
+
+    function confirmAgentRule(id, btn) { return decideAgentRule('confirm', id, btn); }
+    function dismissAgentRule(id, btn) { return decideAgentRule('dismiss', id, btn); }
 
     function hfItem(statementId) {
       var items = (hfData && hfData.items) || [];
@@ -10186,6 +10315,8 @@
       await loadQuarantine();
       // #1562: health facts an assistant saved, waiting for the owner (hidden while empty / off / viewer / admin view).
       await loadHealthFactsCard();
+      // Rules an assistant proposed, waiting for the caregiver (hidden while none / viewer / admin view).
+      await loadRulesCard();
       syncDrivePrompt();
       syncDriveDisconnect();
       syncVisitBrief();

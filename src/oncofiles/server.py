@@ -11269,6 +11269,96 @@ async def api_exercise_program_confirm(request: Request) -> JSONResponse:
     )
 
 
+@mcp.custom_route("/api/agent-rules", methods=["GET"])
+async def api_agent_rules(request: Request) -> JSONResponse:
+    """The patient's assistant rules for the dashboard card: ``rules`` (in
+    force) and ``proposed`` (written by an assistant, waiting for a person).
+
+    Caregiver only: the #867 ACL, then the #921 write refusal (an admin's
+    read-only view and the operator bearer get 403 ``read_only``); not a
+    viewer route.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    from oncofiles import agent_rules_card
+
+    try:
+        out = await agent_rules_card.pending(db_inst, patient_id)
+        return JSONResponse(out, headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        logger.warning("API agent rules failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+
+
+@mcp.custom_route("/api/agent-rules/decide", methods=["POST"])
+async def api_agent_rules_decide(request: Request) -> JSONResponse:
+    """The caregiver confirms or dismisses one proposed assistant rule.
+
+    Body ``{patient_id, rule_id, expected_version, action: confirm | dismiss}``.
+    Auth, Origin, ``_dashboard_body_patient`` (#867), then the #921 write
+    refusal. Another stored version = 409 ``conflict`` + ``current_version``; a
+    foreign or unknown id = the one ``_patient_not_found()``. One
+    ``activity_log`` row (ids, codes, keyed caller hash); logs codes only.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    patient_id, acl_err = await _dashboard_body_patient(
+        request, db_inst, str(body.get("patient_id") or "")
+    )
+    if acl_err is not None:
+        return acl_err
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    from oncofiles import agent_rules_card
+    from oncofiles.secrets_keys import caller_email_hash
+
+    rid, version, action = body.get("rule_id"), body.get("expected_version"), body.get("action")
+    if any(isinstance(v, bool) or not isinstance(v, int) or v <= 0 for v in (rid, version)):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    if action not in agent_rules_card.ACTIONS:
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    caller_hash = caller_email_hash(_get_dashboard_email(request) or "") or ""
+    try:
+        result = await agent_rules_card.decide(
+            db_inst, patient_id, rule_id=rid, expected_version=version, action=action,
+            caller_hash=caller_hash,
+        )  # fmt: skip
+    except Exception as exc:
+        logger.warning("API agent rules decide failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    status = result["status"]
+    if status == "not_found":
+        return _patient_not_found()
+    if status == "conflict":
+        return JSONResponse(
+            {"error": "conflict", "current_version": result["current_version"]},
+            status_code=409,
+            headers={"Cache-Control": "no-store"},
+        )
+    logger.info("agent rule decide: action=%s status=%s", action, status)
+    return JSONResponse({"status": status}, headers={"Cache-Control": "no-store"})
+
+
 # Google's cap for an unverified OAuth client with sensitive/restricted scopes.
 GOOGLE_UNVERIFIED_USER_CAP = 100
 GOOGLE_OAUTH_BASIS = "distinct_link_account_hashes_plus_unaudited_token_rows"

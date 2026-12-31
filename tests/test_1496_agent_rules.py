@@ -67,7 +67,8 @@ async def test_create_read_update_and_conflict(env):
     assert made["created"] and made["rule"]["version"] == 1
     assert made["rule"]["external_id"] == "r.tone-01" and made["rule"]["order"] == 1
     listed = _j(await tools.agent_rules(env.ctx))
-    assert listed["count"] == 1 and listed["rules"][0]["text"] == RULE["text"]
+    # written by an assistant: proposed until the caregiver confirms it
+    assert listed["count"] == 0 and listed["proposed"][0]["text"] == RULE["text"]
     # an update needs the version read
     need = _j(await tools.agent_rules_upsert(env.ctx, item={**RULE, "title": "Nový"}))
     assert need == {"error": "expected_version_required", "current_version": 1}
@@ -100,7 +101,9 @@ async def test_archive_needs_a_reason_and_nothing_is_deleted(env):
     ))  # fmt: skip
     assert gone["rule"]["status"] == "archived"
     assert _j(await tools.agent_rules(env.ctx))["count"] == 0
-    assert _j(await tools.agent_rules(env.ctx, include_archived=True))["count"] == 1
+    # a rule nobody confirmed is never a rule, archived or not: the caregiver sees it apart
+    archived = _j(await tools.agent_rules(env.ctx, include_archived=True))
+    assert archived["count"] == 0 and len(archived["dismissed"]) == 1
     events = await env.db.care_events(
         patient_id=PRIMARY_TEST_UUID, area="agent_rules", item_id=gone["rule"]["id"]
     )
@@ -119,7 +122,7 @@ async def test_import_is_all_or_nothing_and_idempotent(env):
     bad = [{**RULE, "external_id": "r.new-03"}, {"external_id": "R UPPER", "text": "x"}]
     refused = _j(await tools.agent_rules_import(env.ctx, items=bad, dry_run=False))
     assert refused["error"] == "invalid_value" and refused["index"] == 1
-    assert _j(await tools.agent_rules(env.ctx))["count"] == len(items)  # nothing written
+    assert len(_j(await tools.agent_rules(env.ctx))["proposed"]) == len(items)  # nothing written
     twice = _j(await tools.agent_rules_import(env.ctx, items=[RULE, RULE]))
     assert twice["error"] == "duplicate"
     too_many = [{**RULE, "external_id": f"r.{n}"} for n in range(rules.IMPORT_MAX_ITEMS + 1)]

@@ -23,6 +23,7 @@ No tool on this list completes these actions. A person does them:
 | Connect a Google Drive folder | a person, signed in, in the dashboard |
 | Disconnect Google Drive | a person, signed in, in the dashboard |
 | Erase a patient's data | the maintainer, on the person's request |
+| Confirm a rule an assistant wrote for itself | a person, signed in, in the dashboard |
 
 ## Index
 
@@ -250,6 +251,13 @@ has no source document and no verification state.
 The caregiver's own notes on how they want an assistant to work with this
 patient's record (their stated preferences, stored as data). Ordered by
 section and order. Read-only.
+
+``rules`` holds the rules a person confirmed. A rule written through
+``agent_rules_upsert`` / ``agent_rules_import`` is only proposed until the
+caregiver confirms it on the dashboard; the caregiver's own connection
+sees those under ``proposed`` (with ``proposed_note``) and, with
+``include_archived``, the ones never confirmed under ``dismissed``; nobody
+else gets either.
 ```
 
 | Parameter | Type | Required | Default | Description |
@@ -271,7 +279,8 @@ All or nothing: every item is checked first; one invalid item refuses the
 whole import and nothing is written. Idempotent: an item whose
 ``external_id`` is already stored is skipped (change it with
 ``agent_rules_upsert``). ``dry_run`` (default) only reports what would
-happen.
+happen. Imported rules are stored as proposed until the caregiver confirms
+them on the dashboard.
 ```
 
 | Parameter | Type | Required | Default | Description |
@@ -297,6 +306,10 @@ A stored one is updated: pass ``expected_version`` = the rule's current
 and nothing changes. Only the fields present in ``item`` change; ``null``
 clears one. To retire a rule set ``status: "archived"`` with an
 ``archive_reason``; nothing is ever deleted.
+
+A new rule, and a rule whose text, title, section or valid-from day
+changed, is stored as proposed (``confirmed: false``): it counts as a
+rule only after the caregiver confirms it on the dashboard.
 ```
 
 | Parameter | Type | Required | Default | Description |

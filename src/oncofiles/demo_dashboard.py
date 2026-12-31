@@ -24,6 +24,7 @@ for every API path the dashboard calls an answer of the same shape:
     health_facts_pending ~ GET /api/health-facts/pending   (#1562, three invented saved items)
     apple_health ~ GET /api/apple-health   (#1305, invented import state, never a token)
     exercise_program ~ GET /api/exercise-program   (#1353, an invented program)
+    agent_rules      ~ GET /api/agent-rules   (no proposed assistant rule)
     visit_brief      ~ GET /api/visit-brief        (#1258, an invented brief)
     genetics   ~ GET /api/genetics   (#1459, invented consumer DNA test results)
     artifacts  ~ GET /api/artifacts   (#1408, two invented registered artifacts)
@@ -1653,6 +1654,9 @@ def build(
         # program; confirming and correcting only explain themselves, reading
         # aloud works: it is local to the browser)
         "exercise_program": _exercise_program_demo(),
+        # the demo twin of GET /api/agent-rules: nothing proposed, so the
+        # card stays hidden (its two actions only explain themselves)
+        "agent_rules": {"rules": [], "proposed": []},
         # #1258: the demo twin of GET /api/visit-brief (invented brief,
         # "today" 10 Apr 2027; reading and printing work, nothing is sent)
         "visit_brief": _visit_brief_demo(),

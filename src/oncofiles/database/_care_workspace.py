@@ -51,6 +51,11 @@ def _dump(values: dict) -> dict:
     return out
 
 
+# A content change of a rule always clears its confirmation (see
+# care_workspace.finish_rule); the event names the content field, which says it.
+_UNLOGGED = frozenset({"confirmed_at", "confirmed_by"})
+
+
 class CareWorkspaceMixin(DatabaseBase):
     # ── reads ───────────────────────────────────────────────────────────
 
@@ -73,6 +78,13 @@ class CareWorkspaceMixin(DatabaseBase):
     ) -> dict | None:
         async with self.db.execute(
             f"{_select(area)} WHERE patient_id = ? AND external_id = ?", (patient_id, external_id)
+        ) as cur:
+            row = await cur.fetchone()
+        return dict(row) if row else None
+
+    async def care_by_id(self, *, area: str, patient_id: str, item_id: int) -> dict | None:
+        async with self.db.execute(
+            f"{_select(area)} WHERE patient_id = ? AND id = ?", (patient_id, int(item_id))
         ) as cur:
             row = await cur.fetchone()
         return dict(row) if row else None
@@ -188,13 +200,43 @@ class CareWorkspaceMixin(DatabaseBase):
             new_version = int(expected_version) + 1
             await self._care_event(
                 patient_id=patient_id, area=area, item_id=int(item_id), action=action,
-                actor=actor, actor_hash=actor_hash, version=new_version, fields=list(row),
+                actor=actor, actor_hash=actor_hash, version=new_version,
+                fields=[c for c in row if c not in _UNLOGGED],
             )  # fmt: skip
             await self.db.commit()
         except Exception:
             await self.db.rollback()
             raise
         return new_version
+
+    async def care_confirm_rule(
+        self, *, patient_id: str, item_id: int, expected_version: int, actor_hash: str
+    ) -> bool:
+        """A person confirms a proposed agent rule (dashboard only): sets
+        ``confirmed_at`` / ``confirmed_by`` when the rule is active, still
+        proposed and at ``expected_version``. The version does not change (the
+        rule's text did not). False = nothing written."""
+        require_patient_id(patient_id)
+        try:
+            cur = await self.db.execute(
+                f"UPDATE agent_rules SET confirmed_at = {_NOW}, confirmed_by = ? "
+                "WHERE patient_id = ? AND id = ? AND version = ? AND status = 'active' "
+                "AND confirmed_at IS NULL",
+                (actor_hash, patient_id, int(item_id), int(expected_version)),
+            )
+            if cur.rowcount != 1:
+                await self.db.rollback()
+                return False
+            await self._care_event(
+                patient_id=patient_id, area="agent_rules", item_id=int(item_id),
+                action="updated", actor="dashboard", actor_hash=actor_hash,
+                version=int(expected_version), fields=["confirmed_at"],
+            )  # fmt: skip
+            await self.db.commit()
+        except Exception:
+            await self.db.rollback()
+            raise
+        return True
 
     async def care_import(
         self, *, area: str, patient_id: str, items: list[dict], actor: str, actor_hash: str

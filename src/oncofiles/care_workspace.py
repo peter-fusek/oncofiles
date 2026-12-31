@@ -151,6 +151,17 @@ RULE_FIELDS: dict[str, str] = {
     "archive_reason": "archive_reason",
 }
 RULE_COLUMNS = tuple(RULE_FIELDS.values())
+# A rule written through MCP is only PROPOSED: it counts as a rule once the
+# caregiver confirmed its current text on the dashboard (``confirmed_at``).
+# Never set from a caller's item (not in RULE_FIELDS).
+RULE_STATE_COLUMNS = ("confirmed_at", "confirmed_by")
+# a change of one of these is a new text to confirm
+RULE_CONTENT_COLUMNS = frozenset({"rule_text", "title", "section", "valid_from_date"})
+DISMISS_REASON = "dismissed on the dashboard"
+PROPOSED_NOTE = (
+    "The rules under `proposed` were written by an assistant. They are not in force: "
+    "a rule counts only after the caregiver confirms it on the Oncofiles dashboard."
+)
 
 
 def validate_rule(data: Any, *, partial: bool) -> dict:
@@ -191,7 +202,22 @@ def finish_rule(current: dict | None, changes: dict) -> dict:
         raise CareError("missing_field", "archive_reason")
     if merged.get("status") == "active" and merged.get("archive_reason"):
         changes = {**changes, "archive_reason": None}
+    # A confirmation covers one wording of a live rule. It ends with any
+    # content change (whatever the row read earlier said: a confirmation may
+    # land between that read and this write) and when an archived rule is made
+    # active again.
+    revived = (
+        current is not None
+        and current.get("status") == "archived"
+        and merged.get("status") == "active"
+    )
+    if current is not None and (RULE_CONTENT_COLUMNS & set(changes) or revived):
+        changes = {**changes, "confirmed_at": None, "confirmed_by": None}
     return changes
+
+
+def rule_confirmed(row: dict) -> bool:
+    return bool(row.get("confirmed_at"))
 
 
 def rule_view(row: dict) -> dict:
@@ -200,7 +226,8 @@ def rule_view(row: dict) -> dict:
     out.update({field: row.get(column) for field, column in RULE_FIELDS.items()})
     out.update(version=row.get("version"), created_at=row.get("created_at"),
                updated_at=row.get("updated_at"), updated_via=row.get("updated_via"),
-               updated_channel=channel_of(row.get("updated_by")))  # fmt: skip
+               updated_channel=channel_of(row.get("updated_by")),
+               confirmed=rule_confirmed(row), confirmed_at=row.get("confirmed_at"))  # fmt: skip
     return out
 
 
@@ -562,7 +589,7 @@ def signal_view(row: dict, source_external: dict[int, str] | None = None) -> dic
 
 # per area: its columns and its fixed read order (never from the caller)
 AREA_COLUMNS: dict[str, tuple[str, ...]] = {
-    "agent_rules": RULE_COLUMNS,
+    "agent_rules": RULE_COLUMNS + RULE_STATE_COLUMNS,
     "doctor_questions": QUESTION_COLUMNS,
     "care_runs": RUN_COLUMNS,
     "care_options": OPTION_COLUMNS,
