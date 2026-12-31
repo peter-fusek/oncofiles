@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+import sqlite3
 from pathlib import Path
 
 import aiosqlite
@@ -15,6 +17,29 @@ MIGRATIONS_DIR = Path(__file__).parent.parent.parent.parent / "migrations"
 
 
 # ── DatabaseBase ──────────────────────────────────────────────────────────────
+
+
+# a migration that manages its own transaction (a table rebuild)
+# (the BEGIN of a trigger body is followed by a statement, not by ";")
+_OWN_TRANSACTION = re.compile(
+    r"^\s*(?:BEGIN(?:\s+(?:DEFERRED|IMMEDIATE|EXCLUSIVE))?(?:\s+TRANSACTION)?\s*;|COMMIT\b|PRAGMA\b)",
+    re.I | re.M,
+)
+
+
+def _column_exists(exc: Exception) -> bool:
+    return str(exc).startswith("duplicate column name")
+
+
+def _statements(sql: str) -> list[str]:
+    """The complete statements of a script (a trigger body stays whole)."""
+    out, buf = [], ""
+    for piece in re.split(r"(?<=;)", sql):
+        buf += piece
+        if sqlite3.complete_statement(buf):
+            out.append(buf.strip())
+            buf = ""
+    return [*out, buf] if re.sub(r"--[^\n]*", "", buf).strip() else out
 
 
 class DatabaseBase:
@@ -82,6 +107,48 @@ class DatabaseBase:
             raise RuntimeError("Database not connected. Call connect() first.")
         return self._db
 
+    async def _apply_migration(self, version: str, sql: str) -> None:
+        """One migration and its ``schema_migrations`` row, all or nothing.
+
+        Everything runs in one transaction; an error rolls it back and is
+        raised, so the start fails and the version is never recorded. The one
+        tolerated error is a column that already exists (a database whose
+        tracking table is behind its schema): the migration then runs again
+        statement by statement, still in one transaction, without that
+        statement. A file with its own ``BEGIN`` / ``COMMIT`` / ``PRAGMA``
+        lines is run as written, and any error of it is raised."""
+        if not re.fullmatch(r"\w+", version):
+            raise ValueError("migration file name is not a plain identifier")
+        done = f"INSERT OR IGNORE INTO schema_migrations (version) VALUES ('{version}');"
+        try:
+            if _OWN_TRANSACTION.search(sql):
+                await self.db.executescript(sql)
+                await self.db.execute(done)
+            else:
+                try:
+                    await self.db.executescript(f"BEGIN IMMEDIATE;\n{sql}\n;{done}\nCOMMIT;")
+                except sqlite3.OperationalError as exc:
+                    if not _column_exists(exc):
+                        raise
+                    await self.db.rollback()
+                    await self._apply_without_existing_columns(version, sql)
+                    await self.db.execute(done)
+            await self.db.commit()
+        except BaseException as exc:
+            await self.db.rollback()
+            logger.error("Migration %s failed and was rolled back: %s", version, type(exc).__name__)
+            raise
+
+    async def _apply_without_existing_columns(self, version: str, sql: str) -> None:
+        await self.db.execute("BEGIN IMMEDIATE")
+        for stmt in _statements(sql):
+            try:
+                await self.db.execute(stmt)
+            except sqlite3.OperationalError as exc:
+                if not _column_exists(exc):
+                    raise
+                logger.warning("Migration %s: a column exists already, statement skipped", version)
+
     async def migrate(self) -> None:
         """Run numbered SQL migration files from migrations/ directory.
 
@@ -107,29 +174,4 @@ class DatabaseBase:
             version = sql_file.stem  # e.g. "001_initial_schema"
             if version in applied:
                 continue
-            sql = sql_file.read_text()
-            if sql.strip():
-                try:
-                    await self.db.executescript(sql)
-                except Exception:
-                    # On partially-tracked DBs, ALTER TABLE may fail with
-                    # "duplicate column". Run each statement best-effort.
-                    for stmt in sql.split(";"):
-                        stmt = stmt.strip()
-                        if not stmt or stmt.startswith("--"):
-                            continue
-                        try:
-                            await self.db.execute(stmt)
-                            await self.db.commit()
-                        except Exception as stmt_err:
-                            logger.warning(
-                                "Migration %s: statement failed (best-effort): %s — %s",
-                                version,
-                                stmt[:80],
-                                stmt_err,
-                            )
-            await self.db.execute(
-                "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)",
-                (version,),
-            )
-            await self.db.commit()
+            await self._apply_migration(version, sql_file.read_text())
