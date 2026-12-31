@@ -507,16 +507,19 @@ _DATE_PATTERNS = (
     "{d}/{m}/{y}",
     "{d}.{m}.{yy}",
 )
+# Month first, as English letters print it (#1706). Only for a day above
+# twelve: such a token has one reading, a lower day could be either.
+_MONTH_FIRST_PATTERNS = ("{m}/{d}/{y}", "{mi}/{di}/{y}")
 
 
 def date_in_text(iso: str, text: str) -> bool:
     """True when the ISO date is literally printed in ``text`` in a common SK form.
     A Roman-numeral month reads as its number (#1168: "5.III.2027" is
-    "5.3.2027", so it matches exactly where that numeric spelling would)."""
+    "5.3.2027", so it matches exactly where that numeric spelling would).
+    A month-first slash date counts only when its day is above twelve (#1706)."""
     y, m, d = iso.split("-")
-    variants = {
-        p.format(d=d, m=m, y=y, di=str(int(d)), mi=str(int(m)), yy=y[2:]) for p in _DATE_PATTERNS
-    }
+    patterns = _DATE_PATTERNS + (_MONTH_FIRST_PATTERNS if int(d) > 12 else ())
+    variants = {p.format(d=d, m=m, y=y, di=str(int(d)), mi=str(int(m)), yy=y[2:]) for p in patterns}
     compact = re.sub(r"[ \t]+", " ", roman_month.normalise(text))
     return any(re.search(r"(?<!\d)" + re.escape(v) + r"(?!\d)", compact) for v in variants)
 
