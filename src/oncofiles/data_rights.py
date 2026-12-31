@@ -191,6 +191,12 @@ REGISTRY: tuple[TableRule, ...] = (
         "sick leave and other administrative events (text decrypted)",
         decoder="admin_event",
     ),
+    _direct(
+        "admin_event_suggestions",
+        True,
+        "administrative events read from documents (text decrypted)",
+        decoder="admin_event",
+    ),
     _direct("reports", True, "diagnostic reports"),
     _direct("specimens", True, "specimens"),
     _direct("conditions", True, "diagnoses, allergies"),

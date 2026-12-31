@@ -1324,7 +1324,7 @@ def _connected_assistants_demo() -> dict:
 
 
 def _health_facts_pending_demo() -> dict:
-    """Three invented items an assistant saved, waiting for confirmation
+    """Invented items waiting for confirmation: three an assistant saved
     (#1562), in the shape of ``confirmation_card.pending``: one that differs
     from a printed value of a demo document (its link opens the demo
     document), one with a unit the model added. Confirming, correcting and
@@ -1398,6 +1398,35 @@ def _health_facts_pending_demo() -> dict:
                 "unit_source": "inferred",
                 "flags": ["unit_inferred", "date_resolved_by_assistant"],
                 "conflict": None,
+            },
+            {  # #1674: an event read from a document, not in the record yet
+                "statement_id": "2f9b6d10-4c3e-4e57-8d21-9a8b7c6d5e4f",
+                "version": 1,
+                "kind": "sick_leave",
+                "admin": {
+                    "action": "ended",
+                    "event_date": "2027-04-02",
+                    "valid_from": None,
+                    "valid_until": None,
+                    "issued_by": None,
+                    "document_form": None,
+                },
+                "client_kind": None,
+                "saved_day": "2027-04-03",
+                "flags": [],
+                "conflict": None,
+                "document": {
+                    "evidence": "Schopná práce od: 02.04.2027",
+                    "sources": [{"document_id": 6, "page": 1}],
+                    "changes_record": {
+                        "before": [
+                            {"valid_from": None, "valid_until": "2027-04-16", "state": "active"}
+                        ],
+                        "after": [
+                            {"valid_from": None, "valid_until": "2027-04-02", "state": "ended"}
+                        ],
+                    },
+                },
             },
         ],
         "omitted": 0,

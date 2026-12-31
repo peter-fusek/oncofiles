@@ -275,6 +275,7 @@ REOCR_JOB_KINDS = frozenset(
         "exercise_preview",
         "exercise_extract",
         "admin_preview",
+        "admin_extract",  # #1674: writes suggestions only
         *(f"{family}_retract" for family in RETRACT_FAMILIES),
         *(f"auto_{stage}" for stage in AUTO_STAGES),
     }

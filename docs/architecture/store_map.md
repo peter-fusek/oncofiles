@@ -55,7 +55,10 @@ is the one source, not repeated here.
   leave, benefit decisions and similar, as the person asked an assistant to
   save them; text AES-GCM sealed, withdrawn = status). Since when and until
   when something holds is derived at read time (`admin_events.periods`).
-  Exported (text decrypted) and erased with the patient.
+  Exported (text decrypted) and erased with the patient. Events the local model
+  reads from documents wait in `admin_event_suggestions` (one row per event with
+  all its documents) and are no part of the record: only a person's confirmation
+  on the dashboard card writes one into `admin_events`.
 - **Health facts saved from AI chats** (#1558, epic #1552): `chat_statements`
   is authoritative (what the person asked an assistant to save, tidied; every
   free-text field AES-GCM sealed; idempotent per grant + external id; retract
