@@ -4579,6 +4579,11 @@ async def readiness(request: Request) -> JSONResponse:
 
         result["llm_config"] = llm_config.status()
         result["llm_gateway_refusals"] = llm_config.gateway_refusals()
+        # #1578: is a quiet window for background model work set, and is it on
+        # now (env and clock only, no DB).
+        from oncofiles.curated import quiet_window
+
+        result["quiet_window"] = quiet_window.state()
         # #1423: local-model calls and tokens today (in memory since process
         # start, counts only) and the flush counters.
         from oncofiles import llm_usage as _llm_usage
