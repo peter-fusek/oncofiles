@@ -207,7 +207,7 @@ async def test_a_run_that_may_not_write_is_refused(env, monkeypatch, what):  # n
 
         monkeypatch.setattr(cur, "_all_birth_dates", none)
     out, job = await _extract(env, [9101], dry_run=False)
-    assert out == {"error": {"dob": "no_birth_date", "key": "source_key_missing",
+    assert out == {"error": {"dob": "no_birth_date", "key": "storage_key_missing",
                              "copy": "pre_store_failed"}[what]}  # fmt: skip
     assert job is None and await _count(env["db"], "admin_event_suggestions") == 0
 

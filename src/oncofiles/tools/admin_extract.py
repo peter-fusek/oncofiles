@@ -184,23 +184,23 @@ async def _audit(db, pid: str, job: dict) -> None:
         logger.exception("could not write the activity_log row of an admin extraction")
 
 
-async def _before_write(db, pid: str, job: dict) -> str | None:
+async def _before_write(db, pid: str, job: dict) -> dict | None:
     """What a real run needs first; a reason code = refused, nothing written."""
     from oncofiles import secrets_keys
     from oncofiles.pre_store import PreStoreError, make_copy
 
     if not await cur._all_birth_dates(db, pid):
-        return "no_birth_date"
+        return {"error": "no_birth_date"}
     try:
         secrets_keys.admin_event_key()
     except Exception:  # noqa: BLE001 - no key: the words could not be sealed
-        return "source_key_missing"
+        return {"error": "storage_key_missing"}
     try:
         job["pre_store"] = await asyncio.to_thread(make_copy, db, "admin")
     except Exception as exc:  # noqa: BLE001
         reason = str(exc) if isinstance(exc, PreStoreError) else type(exc).__name__
         logger.error("admin extraction: pre-store copy failed (%s): refused", reason)
-        return "pre_store_failed"
+        return {"error": "pre_store_failed"}
     return None
 
 
@@ -251,7 +251,7 @@ async def _start(ctx: Context, document_ids, patient_slug, *, write: bool) -> st
             cur._reocr_jobs[pid] = previous
         else:
             cur._reocr_jobs.pop(pid, None)
-        return json.dumps({"error": refusal})
+        return json.dumps(refusal)
     # the task copies this context: the WHOLE job is local-only
     with local_only("curated admin extraction"), llm_usage.patient_scope(pid):
         job["task"] = asyncio.create_task(_admin_job(db, pid, docs, skipped, write=write))
