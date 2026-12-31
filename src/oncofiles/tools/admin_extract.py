@@ -239,27 +239,19 @@ async def _start(ctx: Context, document_ids, patient_slug, *, write: bool) -> st
             or cur._runs.get(pid, {}).get("state") == "running"
             or (write and cur.patient_lock(pid).locked())):  # fmt: skip
         return json.dumps({"error": "busy"})
-    previous = cur._reocr_jobs.get(pid)
-    cur._reocr_jobs[pid] = job = {
+    job = {
         "state": "running", "kind": KIND_WRITE if write else KIND_PREVIEW, "dry_run": not write,
         "started_at": datetime.now(UTC).isoformat(), "actor": "mcp",
         "caller_email_hash": caller_email_hash(_caller_email()),
         "documents": [{"document_id": d["id"], "category": d.get("category")} for d in docs],
     }  # fmt: skip
-    ready = False
-    try:
+    with cur._job_slot(pid, job):
         if write and (refusal := await _before_write(db, pid, job)):
             return json.dumps(refusal)
-        ready = True
-    finally:  # refused, failed or cancelled: the slot is free again
-        if not ready and previous is not None:
-            cur._reocr_jobs[pid] = previous
-        elif not ready:
-            cur._reocr_jobs.pop(pid, None)
-    # the task copies this context: the WHOLE job is local-only
-    with local_only("curated admin extraction"), llm_usage.patient_scope(pid):
-        job["task"] = asyncio.create_task(_admin_job(db, pid, docs, skipped, write=write))
-    return json.dumps({k: v for k, v in job.items() if k != "task"}, ensure_ascii=False)
+        # the task copies this context: the WHOLE job is local-only
+        with local_only("curated admin extraction"), llm_usage.patient_scope(pid):
+            job["task"] = asyncio.create_task(_admin_job(db, pid, docs, skipped, write=write))
+        return json.dumps({k: v for k, v in job.items() if k != "task"}, ensure_ascii=False)
 
 
 async def curated_admin_extract_preview(
