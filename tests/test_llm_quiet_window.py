@@ -7,6 +7,7 @@ counted) and the trial holding reader waits. Default off.
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime
 from types import SimpleNamespace
@@ -18,6 +19,7 @@ from oncofiles import holding_extract
 from oncofiles.curated import quiet_window as qw
 from oncofiles.tools import curated as tool
 from tests.test_1137_auto_extract import _states, env, seeded  # noqa: F401
+from tests.test_one_scheduler_per_process import OPERATOR_TOKEN, _request
 
 TZ = ZoneInfo("Europe/Bratislava")
 PATIENTS = ["p1", "p2"]
@@ -140,3 +142,24 @@ def test_a_nightly_sweep_inside_the_window_runs_after_it():
 
 def test_hourly_mode_skips_quiet_hours_without_holding():
     assert _slot(daily=False, due=True, slot="2031-06-14T02", quiet=True) == (None, None)
+
+
+async def test_only_the_operator_readiness_shows_the_window(monkeypatch):
+    """#1578: infra checks it before it takes the local model for itself."""
+    import oncofiles.server as server
+
+    monkeypatch.setattr(server, "MCP_BEARER_TOKEN", OPERATOR_TOKEN)
+    monkeypatch.setattr(server, "get_rss_mb", lambda: 100.0)
+    operator, _db = _request(operator=True)
+    public, _db = _request(operator=False)
+
+    monkeypatch.delenv(qw.ENV, raising=False)
+    body = json.loads((await server.readiness(operator)).body)
+    assert body["quiet_window"] == {"configured": False, "window": None, "active": False}
+
+    monkeypatch.setenv(qw.ENV, "23:30-05:30")
+    monkeypatch.setattr(qw, "active", lambda now=None: True)
+    body = json.loads((await server.readiness(operator)).body)
+    assert body["quiet_window"] == {"configured": True, "window": "23:30-05:30", "active": True}
+    for answer in (await server.readiness(public), await server.health(public)):
+        assert "quiet_window" not in json.loads(answer.body)
