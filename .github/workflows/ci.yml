@@ -263,31 +263,47 @@ jobs:
             echo "deployed=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
           auth=(-H "Authorization: Bearer ${COOLIFY_API_TOKEN}" -H "Accept: application/json")
-          # Coolify >= 4.6: /deploy je POST (GET vracia 405)
-          resp=$(curl -fsS -m 30 -X POST "${auth[@]}" "${COOLIFY_URL}/api/v1/deploy?uuid=${COOLIFY_APP_UUID}&force=false")
-          dep=$(echo "$resp" | jq -r '.deployments[0].deployment_uuid // empty')
-          if [ -z "$dep" ]; then echo "Coolify did not return a deployment_uuid"; echo "$resp"; exit 1; fi
-          echo "Deployment ${dep} queued for ${GITHUB_SHA}"
-          for i in $(seq 1 120); do
-            status=$(curl -fsS -m 15 "${auth[@]}" "${COOLIFY_URL}/api/v1/deployments/${dep}" | jq -r '.status')
-            echo "[$i] status=${status}"
-            case "$status" in
-              finished) echo "deployed=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
-              failed|cancelled*|error)
-                # A merge can land between the re-check above and Coolify reading
-                # main HEAD (2026-11-19): Coolify then tries the newer commit, whose
-                # image is not in the registry yet, and fails within seconds. That
-                # commit's own run deploys it; the old container keeps running.
-                head=$(main_head)
-                if [ "$head" != "$GITHUB_SHA" ]; then
-                  echo "Deploy ${status}, but main moved to ${head:0:7} after this deploy was queued — the newer run deploys"
-                  echo "deployed=false" >> "$GITHUB_OUTPUT"; exit 0
-                fi
-                echo "Deploy ${status}. Logs: Coolify UI → oncofiles → Deployments"; exit 1 ;;
-            esac
-            sleep 10
+          # The image of this commit can still be on its way into the registry
+          # when the build job has just ended (2026-12-31: Coolify asked for the
+          # tag seconds later and got "not found"). A deploy that fails within
+          # EARLY_FAIL_S is asked for again, at most ATTEMPTS times in all; a
+          # later failure is a real one. The old container runs meanwhile.
+          ATTEMPTS=3; EARLY_FAIL_S=120; RETRY_WAIT_S=45
+          for attempt in $(seq 1 "$ATTEMPTS"); do
+            # Coolify >= 4.6: /deploy je POST (GET vracia 405)
+            resp=$(curl -fsS -m 30 -X POST "${auth[@]}" "${COOLIFY_URL}/api/v1/deploy?uuid=${COOLIFY_APP_UUID}&force=false")
+            dep=$(echo "$resp" | jq -r '.deployments[0].deployment_uuid // empty')
+            if [ -z "$dep" ]; then echo "Coolify did not return a deployment_uuid"; echo "$resp"; exit 1; fi
+            echo "Deployment ${dep} queued for ${GITHUB_SHA} (attempt ${attempt}/${ATTEMPTS})"
+            started=$(date +%s); retry=false
+            for i in $(seq 1 120); do
+              status=$(curl -fsS -m 15 "${auth[@]}" "${COOLIFY_URL}/api/v1/deployments/${dep}" | jq -r '.status')
+              echo "[$i] status=${status}"
+              case "$status" in
+                finished) echo "deployed=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
+                failed|cancelled*|error)
+                  # A merge can land between the re-check above and Coolify reading
+                  # main HEAD (2026-11-19): Coolify then tries the newer commit, whose
+                  # image is not in the registry yet, and fails within seconds. That
+                  # commit's own run deploys it; the old container keeps running.
+                  head=$(main_head)
+                  if [ "$head" != "$GITHUB_SHA" ]; then
+                    echo "Deploy ${status}, but main moved to ${head:0:7} after this deploy was queued — the newer run deploys"
+                    echo "deployed=false" >> "$GITHUB_OUTPUT"; exit 0
+                  fi
+                  took=$(( $(date +%s) - started ))
+                  if [ "$took" -le "$EARLY_FAIL_S" ] && [ "$attempt" -lt "$ATTEMPTS" ]; then
+                    echo "Deploy ${status} after ${took} s — the image may not be in the registry yet; trying again in ${RETRY_WAIT_S} s"
+                    retry=true; break
+                  fi
+                  echo "Deploy ${status}. Logs: Coolify UI → oncofiles → Deployments"; exit 1 ;;
+              esac
+              sleep 10
+            done
+            if [ "$retry" != "true" ]; then echo "Timed out waiting for deployment ${dep}"; exit 1; fi
+            sleep "$RETRY_WAIT_S"
           done
-          echo "Timed out waiting for deployment ${dep}"; exit 1
+          echo "Deploy failed ${ATTEMPTS} times"; exit 1
 
       # Pred prepnutím DNS nastav secret HEALTH_URL na tailnet adresu (sslip.io), potom ho zmaž (default https://oncofiles.com/health)
       - name: Smoke test /health
