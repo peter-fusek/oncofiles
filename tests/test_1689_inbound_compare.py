@@ -16,6 +16,7 @@ from tests.test_950_inbound_address import PID, idb  # noqa: F401 - fixture
 
 NOW = datetime.fromisoformat("2031-09-17T12:00:00+00:00")
 SUBJECT = "subject-never-shown"
+TOTAL = 8  # mails of the slow provider test
 SENDER = "sender-never-shown@example.test"
 
 
@@ -197,3 +198,26 @@ async def test_the_loop_runs_it_once_an_hour_and_names_the_counts(idb, monkeypat
     assert inbound_loop.summarize(counts)["compare_checked"] == 1
     assert "compare_checked" not in await inbound_loop.inbound_iteration(idb, sem)
     assert provider.asked == ["list:0"]
+
+
+async def test_a_slow_provider_is_left_after_the_time_budget(idb, monkeypatch):
+    addr = (await inbound_email.ensure_address(idb, PID))["address"]
+    clock = {"t": 1000.0}
+
+    class Slow(Provider):
+        def __call__(self, request):
+            clock["t"] += 15
+            return super().__call__(request)
+
+    monkeypatch.setattr(ic.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(ic, "BUDGET_S", 60.0)
+    Slow(monkeypatch, [(f"uuid-{i:04d}", 90 - i, addr, OK) for i in range(TOTAL)])
+    sem = asyncio.Semaphore(1)
+    seen = []
+    for _ in range(4):
+        seen.append(await ic.compare(idb, sem, now=NOW))
+    first = seen[0]
+    assert first["waiting"] and first["delivered"] + first["waiting"] == TOTAL
+    assert sum(c["delivered"] for c in seen) == TOTAL
+    assert seen[-1] == {}
+    assert inbound_email.alerts_overview()[ic.ALERT_INCOMPLETE] >= 1
