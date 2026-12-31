@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 
 from fastmcp import Context
 
 from oncofiles import patient_context
 from oncofiles.tools._helpers import _get_db, _get_patient_id, _resolve_patient_id
+
+logger = logging.getLogger(__name__)
 
 
 async def get_patient_context(ctx: Context, patient_slug: str | None = None) -> str:
@@ -71,6 +74,67 @@ async def get_patient_context(ctx: Context, patient_slug: str | None = None) -> 
     return json.dumps(_with_clinical_disclaimer(ctx_data or {}), ensure_ascii=False, indent=2)
 
 
+# Bounds of one ``update_patient_context`` call. The context is read back by
+# every later session of the record, so a write is limited to the context's
+# own fields and to a size no clinical summary needs.
+CONTEXT_UPDATE_MAX_CHARS = 16_000  # the whole updates_json
+CONTEXT_TEXT_MAX_CHARS = 2_000  # one text value
+CONTEXT_KEY_MAX_CHARS = 64
+CONTEXT_MAX_ITEMS = 100  # entries of one list or one object
+CONTEXT_MAX_DEPTH = 4  # objects / lists inside a top-level field
+CONTEXT_STORED_MAX_CHARS = 64_000  # the context after the merge
+# Fields code reads that the default template does not list.
+CONTEXT_EXTRA_FIELDS = frozenset({"primary_institution"})
+
+
+def _value_problem(value, depth: int) -> str | None:
+    """A bound the value breaks (a reason code), or None."""
+    if isinstance(value, str):
+        return "too_long" if len(value) > CONTEXT_TEXT_MAX_CHARS else None
+    if isinstance(value, dict | list):
+        if depth >= CONTEXT_MAX_DEPTH or len(value) > CONTEXT_MAX_ITEMS:
+            return "too_long"
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if not key or len(key) > CONTEXT_KEY_MAX_CHARS:
+                    return "invalid_input"
+                problem = _value_problem(item, depth + 1)
+                if problem:
+                    return problem
+            return None
+        for item in value:
+            problem = _value_problem(item, depth + 1)
+            if problem:
+                return problem
+    return None
+
+
+def context_update_problem(updates: dict, current: dict) -> tuple[str, str] | None:
+    """Why an update of the patient context is refused: (reason code, the
+    top-level field), or None. Pure.
+
+    Allowed top-level fields: the default template's, ``CONTEXT_EXTRA_FIELDS``
+    and the fields the record's context already holds (so existing records
+    keep working). A new field of any other name is refused."""
+    allowed = set(patient_context._default_context()) | CONTEXT_EXTRA_FIELDS | set(current or {})
+    for field, value in updates.items():
+        if field not in allowed:
+            # The name is the caller's own text: never echoed back.
+            return ("unknown_field", "")
+        problem = _value_problem(value, 0)
+        if problem:
+            return (problem, field)
+    merged = dict(current or {})
+    for field, value in updates.items():
+        if isinstance(value, dict) and isinstance(merged.get(field), dict):
+            merged[field] = {**merged[field], **value}
+        else:
+            merged[field] = value
+    if len(json.dumps(merged, ensure_ascii=False)) > CONTEXT_STORED_MAX_CHARS:
+        return ("too_long", "context")
+    return None
+
+
 async def update_patient_context(
     ctx: Context,
     updates_json: str,
@@ -88,7 +152,14 @@ async def update_patient_context(
         patient_slug: Optional — explicit patient slug (e.g. 'jana-testova'). Required
             in stateless HTTP contexts (Claude.ai connector, ChatGPT) where
             select_patient() state does not persist across tool calls (#429).
+
+    Only the context's own fields can be written: the standard fields and
+    the fields this record already holds. An update is bounded in size
+    (the whole update, each text, lists, nesting); beyond a bound nothing
+    is written and the answer names the field.
     """
+    if len(updates_json) > CONTEXT_UPDATE_MAX_CHARS:
+        return json.dumps({"error": "too_long", "field": "updates_json"})
     try:
         updates = json.loads(updates_json)
     except json.JSONDecodeError:
@@ -103,6 +174,15 @@ async def update_patient_context(
     # merge would otherwise start from the default context and save
     # default + update over the patient's stored context. DB errors propagate.
     await patient_context.ensure_loaded(db.db, pid)
+    problem = context_update_problem(updates, patient_context.get_context(pid))
+    if problem:
+        code, field = problem
+        logger.info("update_patient_context refused: code=%s", code)
+        if code == "unknown_field":
+            return json.dumps({"error": "unknown_field"})
+        if code == "invalid_input":
+            return json.dumps({"error": "invalid_input", "field": field})
+        return json.dumps({"error": "too_long", "field": field})
     updated = patient_context.update_context(updates, patient_id=pid)
     await patient_context.save_to_db(db.db, updated, patient_id=pid)
 
