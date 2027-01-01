@@ -38,6 +38,7 @@ RULE_SENTENCES: list[tuple[str, str]] = [
     ("chart_page", "chart on page 2"),
     ("rotated_region", "rotated region on page 3"),
     ("orientation_unsure", "orientation unsure on page 1"),
+    ("archive_not_opened", "extraction failed: unsupported file type .zip"),
     ("extraction_failed", "extraction failed: TimeoutError"),
     ("classification_failed", "classification failed: ValueError"),
     ("no_text", "no text to classify"),
@@ -189,3 +190,10 @@ def test_safe_codes_of_codes_of_is_identity(value):
 def test_every_known_code_matches_code_re():
     """Lock: every code in ``KNOWN_CODES`` matches ``CODE_RE``."""
     assert all(CODE_RE.match(c) for c in KNOWN_CODES)
+
+
+def test_only_an_archive_type_gets_the_archive_code():
+    """#1701: another unsupported type stays a plain extraction failure."""
+    assert rc.code_of("extraction failed: unsupported file type .7z") == ("archive_not_opened")
+    assert rc.code_of("extraction failed: unsupported file type .docx") == ("extraction_failed")
+    assert rc.code_of("extraction failed: unsupported file type .zipx") == ("extraction_failed")

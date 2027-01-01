@@ -41,6 +41,11 @@ _RULES: tuple[tuple[str, re.Pattern], ...] = tuple(
         ("chart_page", r"^chart on page "),
         ("rotated_region", r"^rotated region on page "),
         ("orientation_unsure", r"^orientation unsure on page "),
+        # an archive is never opened (#1701): it waits until a person unpacks it
+        (
+            "archive_not_opened",
+            r"^extraction failed: unsupported file type \.(zip|rar|7z|tar|gz|tgz|bz2|xz)$",
+        ),
         ("extraction_failed", r"^extraction failed:"),
         ("classification_failed", r"^classification failed:"),
         ("no_text", r"^no text to classify"),
