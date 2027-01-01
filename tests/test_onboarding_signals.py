@@ -129,7 +129,7 @@ async def test_notifier_sends_over_smtp_with_correct_shape(monkeypatch):
     assert rcpt == ["admin@oncofiles.com"]
     assert msg["From"] == "Oncofiles <noreply@oncofiles.com>"
     assert msg["Subject"] == "[Oncofiles] Nový pacient: q1b"
-    body = msg.get_content()
+    body = msg.get_body(preferencelist=("plain",)).get_content()  # text part
     assert "patient_slug:    q1b" in body
     assert "caregiver_email: caregiver@example.com" in body
     assert "https://oncofiles.com/dashboard?patient=q1b" in body
