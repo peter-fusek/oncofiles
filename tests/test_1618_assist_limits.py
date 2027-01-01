@@ -64,7 +64,7 @@ async def test_a_failed_or_cancelled_turn_gives_its_place_back_and_still_counts(
         raise asyncio.CancelledError
     with chat_split.assist_turn("a") as after:
         assert not after.take()
-    monkeypatch.setattr(chat_split, "_used_day", "2027-01-01")  # another day
+    monkeypatch.setattr(chat_split, "_used_day", "1999-12-31")  # never today
     with chat_split.assist_turn("a") as tomorrow:
         assert tomorrow.take()
 
