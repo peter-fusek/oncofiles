@@ -10479,6 +10479,7 @@
       chart_page: ['Na strane je graf; jeho hodnoty sa ako údaje nečítajú. Overte text s originálom.', 'A page holds a chart; its values are never read as data. Check the text against the original.'],
       rotated_region: ['Časť strany je otočená a neprečítala sa. Overte text s originálom.', 'Part of a page is rotated and was not read. Check the text against the original.'],
       orientation_unsure: ['Nebolo isté, ako je strana otočená. Overte text s originálom.', 'It was not certain how the page is turned. Check the text against the original.'],
+      archive_not_opened: ['Archív (napríklad ZIP) sa neotvára. Rozbaľte ho a vložte súbory po jednom.', 'An archive (for example a ZIP) is not opened. Unpack it and add the files one by one.'],
       extraction_failed: ['Text sa nepodarilo prečítať. Systém to skúsi znova.', 'The text could not be read. The system will try again.'],
       classification_failed: ['Zaradenie zlyhalo technicky. Systém to skúsi znova.', 'Filing failed for a technical reason. The system will try again.'],
       no_text: ['V súbore sa nenašiel žiadny text.', 'No text was found in the file.'],
@@ -11248,7 +11249,11 @@
       var label = stageLabel(doc);
       panel.appendChild(setI18n(document.createElement('h4'), label[0], label[1]));
       var p = document.createElement('p');
-      if (doc.stage === 'attention') {
+      var isArchive = Array.isArray(doc.review_reasons) && doc.review_reasons.indexOf('archive_not_opened') !== -1;
+      if (isArchive) {
+        // #1701: nobody has to confirm anything, the archive has to be unpacked
+        setI18n(p, REVIEW_REASON_HELP.archive_not_opened[0], REVIEW_REASON_HELP.archive_not_opened[1]);
+      } else if (doc.stage === 'attention') {
         setI18n(p, 'Súbor je v priečinku pre nové súbory na Google Drive. Pri čítaní si systém nebol istý (napríklad rukopis alebo otočená strana), preto súbor čaká na vaše potvrdenie a zatiaľ sa nezaradí. Kým ho nepotvrdíte, zostáva v tomto priečinku nezmenený.',
           'The file is in the inbox folder on Google Drive. The system was not sure when reading it (for example handwriting or a rotated page), so it waits for a review and is not filed yet. Until someone reviews it, it stays unchanged in that folder.');
       } else {
