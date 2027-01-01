@@ -17,11 +17,8 @@ from oncofiles import brand_page, mail_kit, public_links, server
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "oncofiles"
 
-# A mail sent as text only, with the reason. May only shrink.
-TEXT_ONLY_MAILS = {
-    # its links are single-use approval links: see the quarantine notes (#950)
-    ("inbound_quarantine.py", "notify_due"),
-}
+# A mail sent as text only, with the reason. Empty: every mail has the look.
+TEXT_ONLY_MAILS: set[tuple[str, str]] = set()
 
 
 def test_tokens_are_the_mails_tokens():

@@ -808,10 +808,26 @@ async def notify_due(db, patient_id: str) -> int:
     # `X-Mailin-Tag`, so these mails carry the recognisable tag
     # `inbound_quarantine` for infra to exclude from tracking in Brevo's
     # settings. The tokens are single use and bound to the caregiver anyway.
+    #
+    # The HTML part (#1262: the look of every other mail) holds NO link
+    # element: the relay rewrites the href of an <a> in an HTML part and never
+    # a URL printed as text, so the approval links are text in both parts and
+    # the mail client makes them clickable. Seen in a delivered notice on
+    # 2027-01-01: the relay turned the text-only mail into an HTML body of its
+    # own (with its open pixel) and left the printed URLs exactly as sent. A
+    # page that would hold a link element is not sent (text only then).
+    from oncofiles import mail_kit
+
+    html: str | None = mail_kit.plain_mail_html(sender.lang, subject, body, links=False)
+    if mail_kit.has_link(html):
+        html = None
+        _counters()["quarantine_notice_html_dropped"] += 1
+        logger.warning("quarantine: notice html dropped code=link_element")
     ok = await mailer.send_mail(
         [to],
         subject,
         body,
+        html=html,
         tags=[QUARANTINE_MAIL_TAG],
         headers={"Auto-Submitted": "auto-generated"},
         sender=sender,

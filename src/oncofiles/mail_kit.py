@@ -503,17 +503,20 @@ _LINKABLE = re.compile(_URL.pattern + "|" + _ADDRESS.pattern)
 _LIST_ITEM = re.compile(r"^\s*- ")
 
 
-def _segments(line: str) -> list:
+def _segments(line: str, *, links: bool = True) -> list:
     """A line as text and links: every https URL becomes a link to itself
     (trailing punctuation stays text), every e-mail address a tappable
-    address that breaks only before its ``@`` (U-103)."""
+    address that breaks only before its ``@`` (U-103). With ``links=False``
+    a URL and an address stay text (bold, wrapping): no link element at all."""
     segs: list = []
     pos = 0
     for m in _LINKABLE.finditer(line):
         found = m.group(0).rstrip(".,;:)")
         if m.start() > pos:
             segs.append(line[pos : m.start()])
-        if found.startswith("https://"):
+        if not links:
+            segs.append(Code(found))
+        elif found.startswith("https://"):
             segs.append(A(found, found))
         else:
             segs.append(Code(found, mailto=True))
@@ -523,10 +526,11 @@ def _segments(line: str) -> list:
     return segs or [line]
 
 
-def blocks_from_text(body: str, brand: str) -> tuple[list, list]:
+def blocks_from_text(body: str, brand: str, *, links: bool = True) -> tuple[list, list]:
     """(blocks, footer) of a plain-text body: one paragraph per line, the
     ``- `` lines of a block as one list, the closing brand line as the
-    footer. Only what the text says: nothing is added or left out."""
+    footer. Only what the text says: nothing is added or left out.
+    ``links=False``: see :func:`_segments`."""
     paragraphs = [p for p in body.strip().split("\n\n") if p.strip()]
     footer: list = []
     if paragraphs and paragraphs[-1].strip() == brand:
@@ -536,27 +540,40 @@ def blocks_from_text(body: str, brand: str) -> tuple[list, list]:
         items: list = []
         for line in para.split("\n"):
             if _LIST_ITEM.match(line):
-                items.append(_segments(_LIST_ITEM.sub("", line, count=1)))
+                items.append(_segments(_LIST_ITEM.sub("", line, count=1), links=links))
                 continue
             if items:
                 blocks.append(_ul(*items))
                 items = []
             if line.strip():
-                blocks.append(_p(*_segments(line.strip())))
+                blocks.append(_p(*_segments(line.strip(), links=links)))
         if items:
             blocks.append(_ul(*items))
     return blocks, footer
 
 
-def plain_mail_html(lang: str, subject: str, body: str) -> str:
+_LINK_ELEMENT = re.compile(r"<a[\s>]|\bhref\s*=", re.IGNORECASE)
+
+
+def has_link(page: str) -> bool:
+    """True when the HTML holds a link element or an ``href`` attribute."""
+    return bool(_LINK_ELEMENT.search(page))
+
+
+def plain_mail_html(lang: str, subject: str, body: str, *, links: bool = True) -> str:
     """The HTML part of a plain-text mail (receipts, welcome@ replies, trial
     mails): the same words as ``body`` in the landing look with the wordmark.
-    Never for the quarantine notice, which stays text/plain (#950)."""
+
+    ``links=False`` is for the quarantine notice (#950): its approval links
+    must never sit in a link element, because the relay rewrites the ``href``
+    of every ``<a>`` in an HTML part (click tracking) and leaves a URL printed
+    as text alone. The page then holds no ``<a>`` at all (:func:`has_link` is
+    false); mail clients make a printed URL clickable themselves."""
     from oncofiles import mail_assets
 
     lang = "sk" if lang == "sk" else "en"
     brand = "Zdravomat" if lang == "sk" else "Oncofiles"
-    blocks, footer = blocks_from_text(body, brand)
+    blocks, footer = blocks_from_text(body, brand, links=links)
     preheader = next(
         (
             _text_block(b)
