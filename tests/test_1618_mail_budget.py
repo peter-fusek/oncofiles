@@ -130,7 +130,11 @@ async def test_sign_up_notes_are_limited_and_the_next_one_says_how_many_waited(s
     assert len(_sent(smtp)) == srv.ONBOARDING_NOTES_PER_HOUR
     now["t"] += 3601
     await note()
-    last = _sent(smtp)[-1][0].get_content()
+
+    def text_of(message) -> str:  # the note has a text and an HTML part
+        return message.get_body(preferencelist=("plain",)).get_content()
+
+    last = text_of(_sent(smtp)[-1][0])
     assert "held_back:       3" in last
     await note()
-    assert "held_back" not in _sent(smtp)[-1][0].get_content()
+    assert "held_back" not in text_of(_sent(smtp)[-1][0])
