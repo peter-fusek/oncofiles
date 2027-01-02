@@ -219,6 +219,16 @@
     /* #1645 WP7: one header row */
     header { position: sticky; top: 0; z-index: 50; padding: var(--sp-2) max(1rem, calc((100% - 1168px) / 2)); background: #000059; }
     .header-top { display: flex; align-items: center; gap: var(--sp-3); }
+    /* the parts of the page: the chosen tab is one surface with the page below */
+    .page-tabs { display: flex; gap: var(--sp-1); margin: var(--sp-2) 0 calc(-1 * var(--sp-2)); overflow-x: auto; scrollbar-width: none; }
+    .page-tabs::-webkit-scrollbar { display: none; }
+    .page-tab { flex: none; min-height: 2.75rem; padding: 0 var(--sp-4); background: transparent; border: 0; border-radius: var(--r-ctl) var(--r-ctl) 0 0; color: #ffffff; font: 600 var(--fs-body)/1.25 var(--sans); cursor: pointer; }
+    .page-tab:hover { background: #26267e; }
+    .page-tab[aria-selected="true"], .page-tab[aria-selected="true"]:hover { background: var(--slate-50); color: #000059; }
+    .page-tab:focus-visible { outline-offset: -3px; }
+    .page-tab[aria-selected="true"]:focus-visible { outline-color: #000059; }
+    #page-body:not([data-page="docs"]) :is(#waiting-section, #onboarding-card, #docs-section, #activity-section),
+    #page-body:not([data-page="chat"]) #chat-card { display: none; }
     .logo { flex: none; font: 700 1.5rem/1 var(--display); letter-spacing: -0.035em; color: var(--ink); white-space: nowrap; }
     .logo .logo-dot { color: var(--coral); }
     .patient-controls { flex: 1; min-width: 0; }
@@ -359,7 +369,7 @@
     .card.has-items .value { color: var(--warn); }
     #progress-note { display: flex; align-items: baseline; gap: var(--sp-2); margin-bottom: var(--sp-3); font-size: var(--fs-meta); color: var(--ink-2); }
 
-    .docs-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); margin-bottom: var(--sp-4); scroll-margin-top: 4.5rem; }
+    .docs-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); margin-bottom: var(--sp-4); scroll-margin-top: 7.5rem; }
     .docs-toolbar #doc-search { flex: 1 1 14rem; }
     .docs-toolbar .btn-primary { margin-left: auto; }
     .grid-sort { display: flex; align-items: center; gap: var(--sp-2); }
@@ -629,11 +639,8 @@
       .chat-composer .btn { flex: 1; }
     }
 
-    /* ── Before a doctor's visit: one surface; its tabs, then the open part ── */
-    .visit-section > .seg { margin-bottom: var(--sp-4); }
+    /* ── Before a doctor's visit: one surface for the open part ── */
     .visit-section .panel { margin: 0; padding: 0; border: 0; background: none; }
-    /* the chosen tab is the title already */
-    .visit-section:has(> .seg:not([hidden])) .section-head { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); }
     .brief-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--sp-3); }
     .brief-since { display: grid; gap: var(--sp-1); font-size: var(--fs-meta); font-weight: 600; }
     .brief-body { margin-top: var(--sp-5); }
@@ -721,10 +728,10 @@
 
     /* ── Settings and connections: ONE surface, a row per part, its content on
        demand; the state stands at the right when the page knows it ── */
-    .settings-section { margin: var(--sp-5) 0 var(--sp-6); padding: var(--sp-1) var(--sp-5); background: var(--card); border: 1px solid var(--rule); border-radius: var(--r-card); scroll-margin-top: 4.5rem; }
+    .settings-section { margin: var(--sp-5) 0 var(--sp-6); padding: var(--sp-1) var(--sp-5); background: var(--card); border: 1px solid var(--rule); border-radius: var(--r-card); scroll-margin-top: 7.5rem; }
     .settings-section > summary { min-height: 3.25rem; }
     .settings-section:not(:has(.settings-body > section:not([hidden]))) { display: none; }
-    .settings-body .panel, .settings-body .wait-card { margin: 0; padding: 0; border: 0; border-top: 1px solid var(--rule); border-radius: 0; background: none; scroll-margin-top: 4.5rem; }
+    .settings-body .panel, .settings-body .wait-card { margin: 0; padding: 0; border: 0; border-top: 1px solid var(--rule); border-radius: 0; background: none; scroll-margin-top: 7.5rem; }
     .settings-body .panel > details > summary { min-height: 3.25rem; }
     .set-state { margin-left: auto; font-size: var(--fs-meta); font-weight: 400; color: var(--ink-2); text-align: right; }
     summary:has(> .set-state:not(:empty))::after { margin-left: 0; }

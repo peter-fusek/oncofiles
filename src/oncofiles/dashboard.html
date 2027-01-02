@@ -79,6 +79,14 @@
  </div>
  </div>
  </div>
+ <!-- the parts of the page, one shown at a time and all one click away (syncPageTabs); hidden while there is only one -->
+ <div class="page-tabs" id="page-tabs" role="tablist" aria-label="Časti stránky" data-sk-label="Časti stránky" data-en-label="Parts of the page" hidden>
+ <button type="button" class="page-tab" id="page-tab-docs" role="tab" aria-controls="docs-section" aria-selected="true" data-action="showPage|docs" data-sk="Dokumenty" data-en="Documents">Dokumenty</button>
+ <button type="button" class="page-tab" id="page-tab-chat" role="tab" aria-controls="chat-card" aria-selected="false" data-action="showPage|chat" hidden data-sk="Chat" data-en="Chat">Chat</button>
+ <button type="button" class="page-tab" id="page-tab-brief" role="tab" aria-controls="visit-panel-brief" aria-selected="false" data-action="showPage|brief" hidden data-sk="Pred návštevou lekára" data-en="Before a doctor's visit">Pred návštevou lekára</button>
+ <button type="button" class="page-tab" id="page-tab-exercise" role="tab" aria-controls="visit-panel-exercise" aria-selected="false" data-action="showPage|exercise" hidden data-sk="Cvičebný program" data-en="Exercise program">Cvičebný program</button>
+ <button type="button" class="page-tab" id="page-tab-genetics" role="tab" aria-controls="visit-panel-genetics" aria-selected="false" data-action="showPage|genetics" hidden data-sk="Spotrebiteľský DNA test" data-en="Consumer DNA test">Spotrebiteľský DNA test</button>
+ </div>
  </header>
 
  <!--demo-only-->
@@ -116,7 +124,7 @@
  <div class="cards" aria-hidden="true"><div class="skeleton skeleton-tile"></div><div class="skeleton skeleton-tile"></div><div class="skeleton skeleton-tile"></div><div class="skeleton skeleton-tile"></div></div>
  <div class="doc-grid" aria-hidden="true"><div class="skeleton skeleton-card"></div><div class="skeleton skeleton-card"></div><div class="skeleton skeleton-card"></div><div class="skeleton skeleton-card"></div><div class="skeleton skeleton-card"></div></div>
  </div>
- <div id="page-body" hidden>
+ <div id="page-body" data-page="docs" hidden>
  <!-- #1645 U-019: everything that waits for the person, one row each, details open in place (the CSS hides the section while every row in it is hidden) -->
  <section class="panel waiting-section" id="waiting-section" aria-labelledby="waiting-title">
  <h2 id="waiting-title" data-sk="Čaká na vás" data-en="Waiting for you">Čaká na vás</h2>
@@ -342,14 +350,9 @@
  <p class="chat-note" data-sk="Odpovedá lokálny model na našom serveri; vaše dokumenty neodchádzajú do cloudovej AI. Nenahrádza lekára." data-en="A local model on our own server answers; your records never go to a cloud AI. It does not replace a doctor.">Odpovedá lokálny model na našom serveri; vaše dokumenty neodchádzajú do cloudovej AI. Nenahrádza lekára.</p>
  </section>
 
- <!-- #1645 U-003: one place before a visit; the exercise program and the DNA results are tabs, each only when it has items (syncVisitTabs) -->
+ <!-- the visit brief, the exercise program and the DNA results: a page tab each, only when it has items (syncPageTabs) -->
  <section class="panel visit-section" id="visit-section">
- <div class="seg" id="visit-tabs" role="tablist" aria-label="Pred návštevou lekára" data-sk-label="Pred návštevou lekára" data-en-label="Before a doctor's visit" hidden>
- <button type="button" class="seg-btn" id="visit-tab-brief" role="tab" aria-controls="visit-panel-brief" aria-selected="true" data-action="showVisitTab|brief" data-sk="Pred návštevou lekára" data-en="Before a doctor's visit">Pred návštevou lekára</button>
- <button type="button" class="seg-btn" id="visit-tab-exercise" role="tab" aria-controls="visit-panel-exercise" aria-selected="false" data-action="showVisitTab|exercise" hidden data-sk="Cvičebný program" data-en="Exercise program">Cvičebný program</button>
- <button type="button" class="seg-btn" id="visit-tab-genetics" role="tab" aria-controls="visit-panel-genetics" aria-selected="false" data-action="showVisitTab|genetics" hidden data-sk="Spotrebiteľský DNA test" data-en="Consumer DNA test">Spotrebiteľský DNA test</button>
- </div>
- <div id="visit-panel-brief" role="tabpanel" aria-labelledby="visit-tab-brief">
+ <div id="visit-panel-brief" role="tabpanel" aria-labelledby="page-tab-brief">
  <!-- #1258: one page to read (and print) before a doctor's visit: what is new since the last visit, facts only -->
  <section class="panel brief-card" id="visit-brief-card" aria-labelledby="brief-title">
  <div class="section-head">
@@ -365,7 +368,7 @@
  <div id="brief-body" class="brief-body" hidden></div>
  </section>
  </div>
- <div id="visit-panel-exercise" role="tabpanel" aria-labelledby="visit-tab-exercise" hidden>
+ <div id="visit-panel-exercise" role="tabpanel" aria-labelledby="page-tab-exercise" hidden>
  <!-- #1353: the exercise program as the therapist said it (hidden while empty) -->
  <section class="panel exercise-card" id="exercise-card" hidden aria-labelledby="exercise-title">
  <div class="section-head">
@@ -376,7 +379,7 @@
  <p id="exercise-status" class="inbound-status" role="status" hidden></p>
  </section>
  </div>
- <div id="visit-panel-genetics" role="tabpanel" aria-labelledby="visit-tab-genetics" hidden>
+ <div id="visit-panel-genetics" role="tabpanel" aria-labelledby="page-tab-genetics" hidden>
  <!-- #1459: consumer DNA test results (personal use only; owner only, hidden while off or empty) -->
  <section class="panel genetics-card" id="genetics-card" hidden aria-labelledby="genetics-title">
  <div class="section-head">
