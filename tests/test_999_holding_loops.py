@@ -52,12 +52,8 @@ from oncofiles.interval_job import IntervalJob, safe_counts
 from tests.test_856_erase_retention_loop import lifespan_env  # noqa: F401 - fixture
 
 NOW = "2027-03-01T10:00:00Z"
-ENDS = datetime(
-    2027,
-    12,
-    31,
-    tzinfo=UTC,
-).strftime("%Y-%m-%dT%H:%M:%SZ")
+# far ahead: the real loops compare it with the real clock (#1718)
+ENDS = datetime(2099, 1, 1, tzinfo=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 P_MOVE = "00000000-0000-4000-8000-000000009901"  # trial with Drive connected
 P_READ = "00000000-0000-4000-8000-000000009902"  # trial, documents waiting to be read
 P_READY = "00000000-0000-4000-8000-000000009903"  # trial, ready mail due
