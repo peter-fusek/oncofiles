@@ -1069,9 +1069,14 @@ async def test_own_free_space_margin_stops_before_the_trials(idb, drive, mails, 
     assert await rows(idb, "SELECT * FROM inbound_quarantine") == []
 
 
-async def test_notice_is_text_plain_only(idb, drive, monkeypatch):
-    """Brevo rewrites <a href> links in HTML parts, not plain-text URLs: the
-    notice is sent without ``html=`` and has no text/html part."""
+async def test_notice_html_part_holds_no_link_element(idb, drive, monkeypatch):
+    """The relay rewrites the href of an <a> in an HTML part, never a URL
+    printed as text: the notice has the look of every other mail, and its
+    HTML part holds no link element. The approval links are the same text in
+    both parts."""
+    import re
+
+    from oncofiles import mail_kit
     from tests import fake_smtp
 
     instances = fake_smtp.install(monkeypatch)
@@ -1080,11 +1085,40 @@ async def test_notice_is_text_plain_only(idb, drive, monkeypatch):
     [(msg, to)] = smtp.sent
     assert to == [CARER]
     types = [part.get_content_type() for part in msg.walk()]
-    assert "text/html" not in types and "text/plain" in types
+    assert "text/plain" in types and "text/html" in types
     assert msg["X-Mailin-Tag"] and "inbound_quarantine" in msg["X-Mailin-Tag"]
+    text = msg.get_body(preferencelist=("plain",)).get_content()
+    page = msg.get_body(preferencelist=("html",)).get_content()
+    assert not mail_kit.has_link(page)
+    assert "<a" not in page.lower() and "href" not in page.lower()
+    assert "<script" not in page.lower() and "<form" not in page.lower()
+    links = re.findall(re.escape(inbound_quarantine.LINK_BASE) + r"[A-Za-z0-9_-]+", text)
+    assert len(links) == 2 and len(set(links)) == 2  # approve + reject
+    for link in links:
+        assert page.count(link) == 1  # printed once, as text
+    assert "logo-" in page  # the wordmark of the other mails
     src = Path(inbound_quarantine.__file__).read_text()
-    call = src[src.index("ok = await mailer.send_mail(") :]
-    assert "html=" not in call[: call.index(")\n")]
+    call = src[src.index("html: str | None = mail_kit.plain_mail_html(") :]
+    assert "links=False" in call[: call.index(")\n")]
+
+
+async def test_notice_with_a_link_element_goes_out_as_text_only(idb, drive, monkeypatch):
+    """Belt: should the page ever hold a link element, it is not sent."""
+    from oncofiles import mail_kit
+    from tests import fake_smtp
+
+    real = mail_kit.plain_mail_html
+    monkeypatch.setattr(
+        mail_kit,
+        "plain_mail_html",
+        lambda lang, subject, body, **kw: real(lang, subject, body),  # links on
+    )
+    instances = fake_smtp.install(monkeypatch)
+    await quarantine_one(idb)
+    [(msg, _to)] = instances[0].sent
+    types = [part.get_content_type() for part in msg.walk()]
+    assert "text/html" not in types and "text/plain" in types
+    assert inbound_email._state.counters["quarantine_notice_html_dropped"] == 1
 
 
 # ── #1618: an approved file keeps its origin (read time) ──────────────────

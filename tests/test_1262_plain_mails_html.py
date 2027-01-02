@@ -148,10 +148,22 @@ async def test_the_receipt_and_the_welcome_reply_send_both_parts(capture, monkey
         assert "logo-" in call["html"]
 
 
-def test_the_quarantine_notice_stays_plain_text():
+def test_the_quarantine_notice_has_no_link_element():
+    """With ``links=False`` a URL and an address are text, never a link."""
     import inspect
 
     from oncofiles import inbound_quarantine
 
+    body = (
+        "Hello,\n\nSender: person@example.test\n"
+        "Approve: https://example.test/q/abc-DEF_123\n\nOncofiles\n"
+    )
+    linked = mail_kit.plain_mail_html("en", "S", body)
+    assert mail_kit.has_link(linked) and 'href="https://example.test/q/abc-DEF_123"' in linked
+    plain = mail_kit.plain_mail_html("en", "S", body, links=False)
+    assert not mail_kit.has_link(plain)
+    assert "<a" not in plain.lower() and "mailto:" not in plain
+    assert plain.count("https://example.test/q/abc-DEF_123") == 1
+    assert "person" in plain and "@example.test" in plain
     src = inspect.getsource(inbound_quarantine)
-    assert "plain_mail_html" not in src and "html=" not in src
+    assert src.count("plain_mail_html(") == 1 and "links=False" in src

@@ -429,6 +429,7 @@ def test_callers_pass_the_language_of_the_sender(module, builder, position):
         assert isinstance(lang.value, ast.Name) and "sender" in lang.value.id
 
 
-def test_quarantine_notice_stays_plain_text_only():
+def test_quarantine_notice_html_never_has_link_elements():
     source = inspect.getsource(inbound_quarantine.notify_due)
-    assert "html=" not in source
+    assert "plain_mail_html(sender.lang, subject, body, links=False)" in source
+    assert "mail_kit.has_link(html)" in source
