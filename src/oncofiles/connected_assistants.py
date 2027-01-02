@@ -492,10 +492,14 @@ async def send_grant_notice(db, grant_uuid: str) -> str:
         lang = await account_prefs.mail_lang(db, row["user_email"])
         sender = mailer.sender_for(lang)
         subject, text = notice_text(sender.lang, kind, row["granted_at"] or row["created_at"])
+        from oncofiles import mail_kit
+
         ok = await mailer.send_mail(
             [row["user_email"]],
             subject,
             text,
+            # the same words in the look of every other mail (#1262)
+            html=mail_kit.plain_mail_html(sender.lang, subject, text),
             tags=[NOTICE_TAG],
             headers={"Auto-Submitted": "auto-generated"},
             sender=sender,

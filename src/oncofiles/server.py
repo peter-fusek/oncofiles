@@ -6895,7 +6895,12 @@ async def _notify_admin_pipeline_alert(*, condition: str, subject: str, body: st
 
     # Mark before sending: a relay outage must not turn into a retry storm.
     _pipeline_alert_sent[condition] = today
-    if await mailer.send_mail(to, subject, body, tags=["pipeline_alert", condition]):
+    from oncofiles import mail_kit
+
+    # the same words in the look of every other mail (#1262); operator mails
+    # are English and keep the Oncofiles brand
+    html = mail_kit.plain_mail_html("en", subject, body)
+    if await mailer.send_mail(to, subject, body, html=html, tags=["pipeline_alert", condition]):
         logger.info("Pipeline alert sent to admin (%s)", condition)
 
 
@@ -6957,7 +6962,11 @@ async def _notify_admin_onboarding_event(
     )
     if held:
         text += f"  held_back:       {held}\n"
-    await mailer.send_mail(to, subject, text, tags=["onboarding", event_type])
+    from oncofiles import mail_kit
+
+    # the same lines in the look of every other mail (#1262)
+    html = mail_kit.plain_mail_html("en", subject, text)
+    await mailer.send_mail(to, subject, text, html=html, tags=["onboarding", event_type])
 
 
 @mcp.custom_route("/api/onboarding-status", methods=["GET"])
@@ -10050,8 +10059,9 @@ async def api_inbound_quarantine_preview(request: Request) -> Response:
 
 # ── /q/<token>: the e-mail buttons of the quarantine (#950, #834 exception) ──
 
+# font-src 'self': the page's look (brand_page) uses our own font files
 _QUARANTINE_PAGE_CSP = (
-    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
+    "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; form-action 'self'; "
     "frame-ancestors 'none'; base-uri 'none'"
 )
 _QUARANTINE_HEADERS = {
@@ -10113,20 +10123,12 @@ def _quarantine_lang(request: Request) -> str:
 
 
 def _quarantine_page(inner: str, lang: str = "en") -> HTMLResponse:
+    from oncofiles import brand_page
+
     lang = "sk" if lang == "sk" else "en"
-    page = (
-        f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        '<meta name="robots" content="noindex, nofollow">'
-        f"<title>{_QUARANTINE_BRAND[lang]}</title><style>"
-        "body{font-family:system-ui,sans-serif;max-width:34rem;margin:2rem auto;"
-        "padding:0 16px;color:#1d2a44;background:#fff;line-height:1.5}"
-        "h1{font-size:1.3rem}.sender{font-family:monospace;word-break:break-all}"
-        "button{font-size:1.1rem;padding:.8rem 1.6rem;border:0;border-radius:6px;"
-        "background:#ff8a65;color:#1d2a44;font-weight:600;cursor:pointer}"
-        ".warn{border:1px solid #1d2a44;border-radius:8px;padding:.6rem .75rem}"
-        "</style></head><body>" + inner + "</body></html>"
-    )
+    # the look of the mails that lead here (#1262): wordmark of the page's language
+    brand = _QUARANTINE_BRAND[lang]
+    page = brand_page.page(lang, brand, inner, brand=brand)
     return HTMLResponse(page, headers=dict(_QUARANTINE_HEADERS))
 
 
@@ -13194,7 +13196,9 @@ _CONSENT_HEADERS = [
     (b"x-content-type-options", b"nosniff"),
     (
         b"content-security-policy",
-        b"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+        # font-src 'self': the page's look (brand_page) uses our own font files
+        b"default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; "
+        b"frame-ancestors 'none'; base-uri 'none'",
     ),
 ]
 
@@ -13411,19 +13415,9 @@ def _consent_html(
     who = escape(account)
     quote_open, quote_close = ("&bdquo;", "&ldquo;") if lang == "sk" else ("&ldquo;", "&rdquo;")
     allow, cancel = escape(t("allow")), escape(t("cancel"))
-    return f"""<!doctype html>
-<html lang="{lang}"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
-<title>{escape(t("title").rstrip("?"))}</title>
-<style>
-body{{font-family:system-ui,sans-serif;background:#f6f7fb;color:#14213d;margin:0;padding:16px}}
-main{{max-width:520px;margin:40px auto;background:#fff;border-radius:12px;padding:24px}}
-dt{{font-weight:600;margin-top:12px}} dd{{margin:2px 0 0;word-break:break-all}}
-button{{background:#ff7f6b;color:#14213d;border:0;border-radius:8px;padding:12px 20px;
-font-size:16px;font-weight:600;cursor:pointer}}
-a{{color:#14213d;margin-left:16px}}
-</style></head><body><main>
+    from oncofiles import brand_page
+
+    inner = f"""
 <h1>{escape(t("title"))}</h1>
 <p>{escape(t("lead"))}</p>
 <p><strong>{escape(t("warn"))}</strong></p>
@@ -13438,8 +13432,16 @@ a{{color:#14213d;margin-left:16px}}
 <input type="hidden" name="nonce" value="{escape(nonce)}">
 <p><button type="submit">{allow}</button><a href="/dashboard">{cancel}</a></p>
 </form>
-</main></body></html>
-""".encode()
+"""
+    # the look of the site and the mails (#1262); the wordmark follows the host's brand
+    css = (
+        f"dl{{margin:0 0 1.25rem}}dt{{font-weight:700;color:{brand_page.NAVY};margin-top:.75rem}}"
+        "dd{margin:.1rem 0 0;overflow-wrap:anywhere}strong{color:" + brand_page.NAVY + "}"
+        "form a{margin-left:1rem}"
+    )
+    return brand_page.page(
+        lang, t("title").rstrip("?"), inner, brand=brand, css=css, robots="noindex"
+    ).encode()
 
 
 def _consent_page_sk(client, redirect_uri: str, account: str, qs: str, nonce: str) -> bytes:

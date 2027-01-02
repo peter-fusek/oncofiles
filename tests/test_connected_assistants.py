@@ -603,7 +603,9 @@ def _messages(instances):
 
 
 def _body(msg) -> str:
-    return msg.get_payload(decode=True).decode()
+    # the text part (the notice also has an HTML part in the mails' look)
+    part = next(p for p in msg.walk() if p.get_content_type() == "text/plain")
+    return part.get_payload(decode=True).decode()
 
 
 async def test_no_notice_while_the_flag_is_off(db, provider, smtp):
@@ -630,7 +632,12 @@ async def test_one_notice_per_grant_in_the_accounts_language(db, provider, smtp,
     text = _body(en)
     assert "Claude was connected to your Oncofiles records" in text
     assert "https://oncofiles.com/dashboard" in text and "Synthetic Assistant" not in text
-    assert en.get_content_type() == "text/plain" and not en.is_multipart()
+    # text plus the same words in the mails' look (#1262); never the client's own name
+    kinds = [p.get_content_type() for p in en.walk() if not p.is_multipart()]
+    assert kinds == ["text/plain", "text/html"]
+    page = next(p for p in en.walk() if p.get_content_type() == "text/html")
+    page = page.get_payload(decode=True).decode()
+    assert "Synthetic Assistant" not in page and "logo-en.png" in page
 
     sk = msgs[OTHER]
     assert "Zdravomat" in sk["From"]

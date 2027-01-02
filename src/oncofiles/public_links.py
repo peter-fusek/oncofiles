@@ -389,8 +389,9 @@ async def resolve(db, token: str) -> dict | None:
 
 # ── the page ─────────────────────────────────────────────────────────────
 
+# font-src 'self': the page's look (brand_page) uses our own font files
 PAGE_CSP = (
-    "default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; "
+    "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; img-src 'none'; "
     "form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
 )
 PAGE_HEADERS = {
@@ -403,9 +404,17 @@ PAGE_HEADERS = {
     "X-Frame-Options": "DENY",
 }
 
+# the look of the site and the mails (#1262): the navy band with the wordmark,
+# our own fonts, navy headings; the wide table layout and the dark scheme stay
 _STYLE = (
-    "body{font:15px/1.5 system-ui,-apple-system,Segoe UI,Arial,sans-serif;color:#0f172a;"
-    "background:#f8fafc;margin:0;padding:16px}main{max-width:960px;margin:0 auto}"
+    "body{font:15px/1.5 'DM Sans',system-ui,-apple-system,Segoe UI,Arial,sans-serif;"
+    "color:#0f172a;background:#f8fafc;margin:0;padding:0 16px 16px}"
+    "main{max-width:960px;margin:0 auto}"
+    ".bp-head{background:#000059;margin:0 -16px 16px;padding:18px 16px}"
+    ".bp-head div{max-width:960px;margin:0 auto}"
+    ".bp-logo{font:700 26px/1 Outfit,'DM Sans',Arial,Helvetica,sans-serif;"
+    "letter-spacing:-.5px;color:#fff}.bp-logo span{color:#ff4646}"
+    "h1,h2{font-family:Outfit,'DM Sans',Arial,Helvetica,sans-serif;color:#000059}"
     "h1{font-size:1.4rem;margin:.2rem 0}h2{font-size:1.1rem;margin:1.4rem 0 .4rem}"
     ".note{background:#e0f2fe;border-radius:8px;padding:.5rem .75rem;font-size:.9rem}"
     "table{border-collapse:collapse;width:100%;font-size:.9rem;background:#fff}"
@@ -418,6 +427,7 @@ _STYLE = (
     "td{border:0;padding:.05rem .25rem}"
     'td[data-label]::before{content:attr(data-label) ": ";color:#64748b}}'
     "@media (prefers-color-scheme:dark){body{background:#0b1220;color:#e2e8f0}"
+    "h1,h2{color:inherit}"
     "table{background:#111a2e}th,td,tr{border-color:#1e293b}.note{background:#0c2a43}}"
 )
 
@@ -554,6 +564,8 @@ def _e(value) -> str:
 
 
 def _shell(lang: str, title: str, body: str, *, og: bool = False) -> str:
+    from oncofiles import brand_page
+
     # U-029: neutral og tags (no image, no URL: the URL carries the token) on
     # the records page and the preview page, so a preview never shows a name
     meta = ""
@@ -569,8 +581,10 @@ def _shell(lang: str, title: str, body: str, *, og: bool = False) -> str:
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         '<meta name="robots" content="noindex,nofollow,noarchive">'
         '<meta name="referrer" content="no-referrer">'
-        f"{meta}<title>{_e(title)}</title><style>{_STYLE}</style></head>"
-        f"<body><main>{body}</main></body></html>"
+        f"{meta}<title>{_e(title)}</title>"
+        f"<style>{brand_page.FONT_FACES}{_STYLE}</style></head>"
+        f'<body><div class="bp-head"><div>{brand_page.wordmark(_BRAND[lang])}</div></div>'
+        f"<main>{body}</main></body></html>"
     )
 
 
