@@ -1601,6 +1601,7 @@ def build(
             "name_en": "Jane Doe",
             "date_of_birth": "",
             "patient_type": "oncology",
+            "drive_readme": False,
         },
         # #1023: the demo twin of GET /api/chat/suggestions (invented questions)
         "chat_suggestions": {"suggestions": CHAT_SUGGESTIONS},

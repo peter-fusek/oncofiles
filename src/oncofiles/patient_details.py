@@ -59,7 +59,12 @@ async def load(db, patient_id: str) -> dict | None:
     if patient is None:
         return None
     await patient_context.ensure_loaded(db.db, patient_id)
-    return view(patient, patient_context.get_context(patient_id))
+    details = view(patient, patient_context.get_context(patient_id))
+    # A patient in automatic processing has a Drive folder whose README holds
+    # its own copy of the name and birth date; the form says so. Code never
+    # edits an existing README.
+    details["drive_readme"] = bool(await db.get_curated_nightly(patient_id=patient_id))
+    return details
 
 
 async def save(db, patient_id: str, changes: dict, *, caller_hash: str | None) -> dict | None:

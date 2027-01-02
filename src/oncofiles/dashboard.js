@@ -6977,6 +6977,7 @@
       document.getElementById('details-dob').value = data ? data.date_of_birth : '';
       document.getElementById('details-type').value = data ? data.patient_type : 'oncology';
       document.getElementById('details-save-btn').disabled = !data;
+      document.getElementById('details-readme-note').hidden = !(data && data.drive_readme);
     }
 
     function renderDetailsCard() {
@@ -6997,7 +6998,7 @@
         var data = await apiFetch('/api/patient-details');
         if (pid !== currentPatientId) return;  // another patient was chosen meanwhile
         fillDetails({ patient_id: pid, name: loc(data, 'name') || '', date_of_birth: data.date_of_birth || '',
-          patient_type: data.patient_type });
+          patient_type: data.patient_type, drive_readme: !!data.drive_readme });
         detailsStatus('', '');
       } catch (e) {
         if (pid === currentPatientId) detailsStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
@@ -7034,7 +7035,8 @@
           } else detailsStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
           return;
         }
-        fillDetails({ patient_id: pid, name: data.name, date_of_birth: data.date_of_birth, patient_type: data.patient_type });
+        fillDetails({ patient_id: pid, name: data.name, date_of_birth: data.date_of_birth, patient_type: data.patient_type,
+          drive_readme: !!data.drive_readme });
         detailsStatus('Uložené.', 'Saved.');
         if (body.name !== undefined) await loadPatients();  // the selector shows the name
       } catch (e) {

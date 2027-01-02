@@ -86,6 +86,7 @@ async def test_owner_reads_and_changes_only_the_sent_fields(record, caplog):
             "name": "Testa Alfa",
             "date_of_birth": "",
             "patient_type": "oncology",
+            "drive_readme": False,
         }
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr("oncofiles.curated.bootstrap.datetime", _LateClock)
@@ -118,6 +119,17 @@ class _LateClock:
         from datetime import datetime
 
         return datetime(2044, 1, 1, tzinfo=tz)
+
+
+async def test_a_patient_with_a_drive_readme_is_told_about_its_copy(record):
+    db, pid = record
+    await db.set_curated_nightly(patient_id=pid, enabled=True, updated_by="test")
+    async with _client(db, OWNER) as client:
+        got = (await client.get(URL, params={"patient_id": pid})).json()
+        saved = await client.post(
+            URL, json={"patient_id": pid, "patient_type": "general"}, headers=SAME_ORIGIN
+        )
+    assert got["drive_readme"] is True and saved.json()["drive_readme"] is True
 
 
 async def test_the_same_values_write_nothing(record):
@@ -227,6 +239,8 @@ def test_card_texts_and_demo():
         "Patient details",
         "Podľa týchto údajov kontrolujeme dokumenty. AI asistent ich meniť nemôže.",
         "We check documents against these details. An AI assistant cannot change them.",
+        "Opravte ich aj tam, podľa neho zaraďujeme dokumenty.",
+        "Correct them there too, we file documents by it.",
     ):
         assert text in html
     blocked = js[js.index("var DEMO_BLOCKED_ACTIONS") :][:4000]
