@@ -1391,10 +1391,12 @@ class FactsMixin:
             return _rows(await cur.fetchall())
 
     async def effective_fact_ids(
-        self, *, patient_id: str, document_ids: list[int | None]
+        self, *, patient_id: str, document_ids: list[int | None], for_lookup: bool = False
     ) -> dict[int, str]:
         """Row id → stable fact id for every active fact of these documents
-        (stored ``fhir_id``, else computed as the insert path would)."""
+        (stored ``fhir_id``, else computed as the insert path would).
+        ``for_lookup`` leaves out the computed ids that are not safe to find a
+        fact by (``fact_identity.rows_with_own_key``)."""
         ids = sorted({d for d in document_ids if d is not None})
         clauses = []
         params: list = [patient_id]
@@ -1418,7 +1420,11 @@ class FactsMixin:
             by_doc.setdefault(r["source_document_id"], []).append(r)
         out: dict[int, str] = {}
         for doc_id, group in by_doc.items():
-            out.update(fact_identity.ids_for_rows(patient_id, doc_id, group))
+            ids = fact_identity.ids_for_rows(patient_id, doc_id, group)
+            if for_lookup:
+                own = fact_identity.rows_with_own_key(patient_id, doc_id, group)
+                ids = {r["id"]: ids[r["id"]] for r in group if r["fhir_id"] or r["id"] in own}
+            out.update(ids)
         return out
 
     async def feed_documents(self, *, patient_id: str, document_ids: list[int]) -> list[dict]:

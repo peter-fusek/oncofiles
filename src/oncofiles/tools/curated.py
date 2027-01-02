@@ -2783,15 +2783,6 @@ def _public_job(pid: str) -> dict:
 _dry_runs: dict[str, int] = {"reread": 0, "reocr": 0}
 
 
-def _global_slot_refusal(kind: str) -> str | None:
-    """Hook for the global re-read slot cap (#685, LM Studio slots).
-
-    TODO(#685): once its helper is on main, refuse here when every re-read
-    slot is taken (return the reason; the caller answers busy / 409).
-    """
-    return None
-
-
 @contextlib.contextmanager
 def _job_slot(pid: str, job: dict):
     """Hold the patient's job slot for ``job`` while its start prepares.
@@ -2822,9 +2813,6 @@ async def _launch(db, pid: str, job: dict, factory, *, dry_run: bool) -> dict:
     """
     if _busy(pid):
         return {"error": "busy"}
-    refusal = _global_slot_refusal(job["kind"])
-    if refusal:
-        return {"error": "busy", "busy_reason": "global_slot"}
     job["state"] = "running"
     with _job_slot(pid, job):
         if dry_run:

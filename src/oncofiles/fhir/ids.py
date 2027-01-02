@@ -12,9 +12,9 @@ derived id an agent may have stored. It is ``uuid5(NAMESPACE_URL,
 Ids are not secrets and not access tokens: every read resolves the patient first
 and only looks the id up among that patient's rows.
 
-TODO(#728): when PR #728 lands its ``fact_identity`` module, ``fhir_read`` must
-also accept the fact ids minted there (look them up before the UUIDv5 fallback
-in ``search.PatientIndex.get``).
+A fact without a stored ``fhir_id`` has a second id that other tools show for it
+(``fact_identity``, computed at read time); ``search.PatientIndex.get`` accepts
+that one too and answers with the resource under its own id.
 """
 
 from __future__ import annotations
