@@ -75,8 +75,20 @@ async def test_a_real_run_stores_suggestions_and_never_an_event(env, copies):  #
     assert await ae.current(db, A, TODAY) == []  # the record says nothing new
     async with db.db.execute("SELECT * FROM admin_event_suggestions") as c:
         stored = [dict(r) for r in await c.fetchall()]
-    assert all("neschopnosť" not in str(v) and "PN" not in str(v)
-               for r in stored for v in r.values())  # fmt: skip
+    # the printed words sit in text_enc only, sealed: every readable column is
+    # free of them. The sealed bytes are random, so a short word like "PN" can
+    # appear there by chance (about one run in four hundred): they are checked
+    # as bytes for the long passages, and by opening them.
+    for r in stored:
+        assert [k for k, v in r.items() if isinstance(v, bytes)] == ["text_enc"]
+        readable = {k: str(v) for k, v in r.items() if k != "text_enc"}
+        assert not [k for k, v in readable.items() if "neschopnosť" in v or "PN" in v]
+        evidence = ae.open_text(r, A)["evidence"]
+        assert len(evidence) > 10
+        assert evidence.encode() not in r["text_enc"] and not [
+            k for k, v in readable.items() if evidence in v
+        ]
+        assert "neschopnosť".encode() not in r["text_enc"] and b"evidence" not in r["text_enc"]
     async with db.db.execute(
         "SELECT input_summary, output_summary FROM activity_log "
         "WHERE tool_name = 'curated_admin_extract'"
