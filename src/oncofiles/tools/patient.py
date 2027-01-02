@@ -85,6 +85,31 @@ CONTEXT_MAX_DEPTH = 4  # objects / lists inside a top-level field
 CONTEXT_STORED_MAX_CHARS = 64_000  # the context after the merge
 # Fields code reads that the default template does not list.
 CONTEXT_EXTRA_FIELDS = frozenset({"primary_institution"})
+# Who the record is about and what kind it is. Filing checks printed dates
+# and names against these, so an assistant never changes them (maintainer
+# decision 2027-01-02); the operator does, on the person's request.
+CONTEXT_IDENTITY_FIELDS = frozenset({"name", "date_of_birth", "patient_type"})
+IDENTITY_FIELD_LOCKED = "identity_field_locked"
+
+
+def _is_operator_call() -> bool:
+    """The static operator token, which the server takes only from itself
+    (``operator_token_gate``). An admin signed in through an assistant is
+    not the operator here."""
+    from oncofiles.persistent_oauth import caller_auth_method
+
+    return caller_auth_method() == "static_bearer"
+
+
+def locked_identity_field(updates: dict, current: dict) -> str | None:
+    """The first identity field the update would change, or None. Pure.
+
+    A value equal to the stored one is no change, so a client that sends the
+    whole context back keeps working."""
+    for field in sorted(CONTEXT_IDENTITY_FIELDS & set(updates)):
+        if updates[field] != (current or {}).get(field, ""):
+            return field
+    return None
 
 
 def _value_problem(value, depth: int) -> str | None:
@@ -157,6 +182,10 @@ async def update_patient_context(
     the fields this record already holds. An update is bounded in size
     (the whole update, each text, lists, nesting); beyond a bound nothing
     is written and the answer names the field.
+
+    The patient's name, date of birth and patient type cannot be changed
+    with this tool: an update that would change one writes nothing and
+    answers `identity_field_locked`.
     """
     if len(updates_json) > CONTEXT_UPDATE_MAX_CHARS:
         return json.dumps({"error": "too_long", "field": "updates_json"})
@@ -183,6 +212,10 @@ async def update_patient_context(
         if code == "invalid_input":
             return json.dumps({"error": "invalid_input", "field": field})
         return json.dumps({"error": "too_long", "field": field})
+    locked = locked_identity_field(updates, patient_context.get_context(pid))
+    if locked and not _is_operator_call():
+        logger.info("update_patient_context refused: code=%s", IDENTITY_FIELD_LOCKED)
+        return json.dumps({"error": "identity_field_locked", "field": locked})
     updated = patient_context.update_context(updates, patient_id=pid)
     await patient_context.save_to_db(db.db, updated, patient_id=pid)
 

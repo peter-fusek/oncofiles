@@ -84,7 +84,7 @@ Reasons: `already_assigned`, `archived`, `backup_not_in_logs`, `backup_not_of_th
 
 The action needs another role (admin, the patient's caregiver), or onboarding is not open for this account.
 
-Reasons: `drive_upload_refused`, `folder_not_accessible`, `forbidden`, `google_link_refused`, `legacy_sync_admin_only`, `not_retractable`, `onboarding_closed`, `permission_denied`, `read_only`, `session_required`, `unauthorized`, `write_not_allowed`
+Reasons: `drive_upload_refused`, `folder_not_accessible`, `forbidden`, `google_link_refused`, `identity_field_locked`, `legacy_sync_admin_only`, `not_retractable`, `onboarding_closed`, `permission_denied`, `read_only`, `session_required`, `unauthorized`, `write_not_allowed`
 
 ### SCOPE_INSUFFICIENT
 
@@ -173,3 +173,4 @@ A few reasons answer their own `message`, `hint` and `docs_url` in place of the 
 | Reason | Code | Message | Hint | docs_url |
 | --- | --- | --- | --- | --- |
 | `demo_read_only` | `TOOL_NOT_AVAILABLE` | This tool is listed but not served on the read-only demo. | The demo answers read tools on one invented patient: whoami, list_patients, patient_overview, fact_catalog, fact_series, timeline, visit_brief, dashboard_feed, search_documents, document_detail, document_text. For your own records add https://oncofiles.com/mcp as a custom connector and sign in with Google. | https://oncofiles.com/docs/builders |
+| `identity_field_locked` | `NOT_PERMITTED` | The patient's name, date of birth and patient type cannot be changed by an assistant. | Nothing was written. Send the other fields without this one. If the stored value is wrong, tell the person to write to the support address on the website. | https://oncofiles.com/docs/builders |
