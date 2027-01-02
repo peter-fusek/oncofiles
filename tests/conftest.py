@@ -79,6 +79,18 @@ def _operator_token_from_test_clients():
 
 
 @pytest.fixture(scope="session", autouse=True)
+def _no_umask_from_server_main():
+    """A test calling ``server.main()`` leaves the umask of its worker and the
+    checkout's data folder alone; ``tests/test_data_modes.py`` tests the real one."""
+    from oncofiles import data_modes
+
+    real = data_modes.tighten
+    data_modes.tighten = lambda: 0
+    yield
+    data_modes.tighten = real
+
+
+@pytest.fixture(scope="session", autouse=True)
 def _pdf_render_in_process():
     """Tests render PDFs / images in-process (``PDF_RENDER_ISOLATION=off``), so
     their monkeypatches of ``extract`` / ``doc_thumbnails`` reach the render;

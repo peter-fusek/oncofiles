@@ -13812,6 +13812,9 @@ def main() -> None:
 
         play_main()
         return
+    from oncofiles import data_modes
+
+    data_modes.tighten()  # before anything opens the database
     if MCP_TRANSPORT == "stdio":
         mcp.run()
     else:
