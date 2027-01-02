@@ -99,12 +99,12 @@ MIN_YEAR = 2000  # a recording date before this is a camera without a clock
 _EPOCH_1904 = datetime(1904, 1, 1, tzinfo=UTC)
 TMP_DIR_NAME = "tmp-ingest"  # the same directory as the Apple Health import
 # Bounds on decoding a file nobody vetted (security review of #1332). The
-# decode runs in-process, so the wall-clock budget is checked cooperatively:
-# before every seek and after every decoded frame (a single FFmpeg call is
-# bounded by the frame cap and the pixel limit, not by the clock).
+# decode runs in a child process (``video_child``) that is killed a little
+# after the budget; inside it the clock is also checked before every seek and
+# after every decoded frame.
 MAX_DECODE_FRAMES_PER_SEEK = 300  # frames decoded after one seek before giving up
 # Pixel limit (infra review of #1334): the container has two GiB of memory
-# and the decode runs in the main process, so 4K is the default; an 8K HEVC
+# and the decode shares it, so 4K is the default; an 8K HEVC
 # stream's reference frames alone can exhaust it. ``CURATED_VIDEO_MAX_PIXELS``
 # (runtime env) may lower it, or raise it at most to ``HARD_MAX_PIXELS``.
 MAX_PIXELS = 3840 * 2160  # 4K UHD (either orientation): the default limit
@@ -115,7 +115,19 @@ HARD_MAX_PIXELS = 7680 * 4320  # 8K: the env can never allow more
 DECODE_THREAD_TYPE = "SLICE"
 DECODE_THREADS = 2
 DEFAULT_DECODE_BUDGET_S = 120.0  # CURATED_VIDEO_DECODE_BUDGET_S
-OPEN_OPTIONS = {"probesize": str(4 << 20), "analyzeduration": str(5_000_000)}  # bytes, us
+# The only formats ever decoded: what phones record. FFmpeg gets the same list
+# (``codec_whitelist``), so opening a file never probes another decoder.
+VIDEO_CODECS = frozenset({"h264", "hevc"})
+AUDIO_CODECS = frozenset(
+    {"aac", "pcm_s16le", "pcm_s16be", "pcm_s24le", "pcm_s24be", "pcm_s32le", "pcm_s32be",
+     "pcm_f32le", "pcm_f32be"}
+)  # fmt: skip
+OPEN_OPTIONS = {
+    "probesize": str(4 << 20),  # bytes
+    "analyzeduration": str(5_000_000),  # us
+    "codec_whitelist": ",".join(sorted(VIDEO_CODECS | AUDIO_CODECS)),
+}
+SKIP_CODEC = "video_codec"  # frames not decoded: not a format of VIDEO_CODECS
 SKIP_DIMENSIONS = "video_dimensions"  # frames not decoded: the picture is too large
 SKIP_BUDGET = "decode_budget"  # the wall-clock budget ran out
 SKIP_NO_STREAM = "no_video_stream"
@@ -765,14 +777,40 @@ def decode_frames(
     deadline: float | None = None,
     clock=None,
 ) -> tuple[list[tuple[float, bytes | None]], str | None]:
+    """``decode_frames_inprocess`` in its own process (``video_child``); in
+    this one only with ``PDF_RENDER_ISOLATION=off`` (tests, rollback)."""
+    import time
+
+    from oncofiles.curated import video_child
+
+    if not times or not video_child.enabled():
+        return decode_frames_inprocess(
+            fh, times, rotation, demuxer=demuxer, deadline=deadline, clock=clock
+        )
+    left = decode_budget_s() if deadline is None else deadline - (clock or time.monotonic)()
+    if left <= 0:
+        return [(t, None) for t in times], SKIP_BUDGET
+    return video_child.frames(fh, times, rotation, demuxer=demuxer, budget_s=left)
+
+
+def decode_frames_inprocess(
+    fh,
+    times: list[float],
+    rotation: int = 0,
+    *,
+    demuxer: str = "mov",
+    deadline: float | None = None,
+    clock=None,
+) -> tuple[list[tuple[float, bytes | None]], str | None]:
     """((time, PNG or None) per requested time, skip code or None).
 
     Never raises. Bounded for a hostile file: the demuxer is forced (no
-    probing), a stream above ``MAX_PIXELS`` is refused before any decode
-    (``video_dimensions``), at most ``MAX_DECODE_FRAMES_PER_SEEK`` frames are
-    decoded after each seek, a frame without a timestamp stops that seek, and
-    ``deadline`` (a ``clock()`` value) is checked before every seek and after
-    every decoded frame (``decode_budget``)."""
+    probing), a stream of another codec than ``VIDEO_CODECS`` (``video_codec``)
+    or above ``MAX_PIXELS`` (``video_dimensions``) is refused before any
+    decode, at most ``MAX_DECODE_FRAMES_PER_SEEK`` frames are decoded after
+    each seek, a frame without a timestamp stops that seek, and ``deadline``
+    (a ``clock()`` value) is checked before every seek and after every decoded
+    frame (``decode_budget``)."""
     import time
 
     clock = clock or time.monotonic
@@ -801,6 +839,9 @@ def decode_frames(
             return out, SKIP_NO_STREAM
         stream = streams[0]
         ctx = stream.codec_context
+        if (getattr(ctx, "name", None) or "").lower() not in VIDEO_CODECS:
+            logger.info("video: codec refused, frames skipped")
+            return out, SKIP_CODEC
         if too_many_pixels(getattr(ctx, "width", None), getattr(ctx, "height", None)):
             logger.info("video: stream dimensions refused, frames skipped")
             return out, SKIP_DIMENSIONS
@@ -888,8 +929,8 @@ def describe_frames(fh, info: ContainerInfo, k: int, *, clock=None) -> FrameRead
     decoded, skipped = decode_frames(
         fh, times, info.rotation, demuxer=demuxer_for(info), deadline=deadline, clock=clock
     )
-    if skipped == SKIP_DIMENSIONS:
-        return FrameReading(skipped=SKIP_DIMENSIONS)
+    if skipped in (SKIP_DIMENSIONS, SKIP_CODEC):
+        return FrameReading(skipped=skipped)
     frames: list[Frame] = []
     for i, (t, png) in enumerate(decoded, start=1):
         if png is None:
@@ -951,7 +992,8 @@ class AudioClip:
 def _audio_candidates(container) -> list:
     """Audio streams worth trying, AAC first, then in file order. An iPhone
     MOV holds AAC next to a multichannel APAC track FFmpeg may not decode; a
-    stream without a codec or with more than ``MAX_AUDIO_CHANNELS`` is skipped."""
+    stream of a codec outside ``AUDIO_CODECS`` or with more than
+    ``MAX_AUDIO_CHANNELS`` is skipped."""
     out = []
     for stream in container.streams.audio:
         try:
@@ -960,7 +1002,7 @@ def _audio_candidates(container) -> list:
             channels = int(getattr(ctx, "channels", 0) or 0)
         except Exception:
             continue
-        if not name or name == "none" or channels > MAX_AUDIO_CHANNELS:
+        if name not in AUDIO_CODECS or channels > MAX_AUDIO_CHANNELS:
             continue
         out.append((0 if name == "aac" else 1, len(out), stream))
     return [s for _rank, _i, s in sorted(out, key=lambda x: (x[0], x[1]))]
@@ -1005,6 +1047,28 @@ def _decode_stream(container, stream, av, max_samples: int, late) -> AudioClip |
 
 
 def decode_audio(
+    fh, *, demuxer: str = "mov", max_s: float | None = None, deadline: float | None = None,
+    clock=None,
+) -> tuple[AudioClip | None, str | None]:  # fmt: skip
+    """``decode_audio_inprocess`` in its own process (``video_child``); in
+    this one only with ``PDF_RENDER_ISOLATION=off`` (tests, rollback)."""
+    import time
+
+    from oncofiles.curated import video_child
+
+    if not video_child.enabled():
+        return decode_audio_inprocess(
+            fh, demuxer=demuxer, max_s=max_s, deadline=deadline, clock=clock
+        )
+    left = audio_budget_s() if deadline is None else deadline - (clock or time.monotonic)()
+    if left <= 0:
+        return None, AUDIO_NOT_DECODED
+    return video_child.audio(
+        fh, demuxer=demuxer, max_s=max_s if max_s is not None else audio_max_s(), budget_s=left
+    )
+
+
+def decode_audio_inprocess(
     fh, *, demuxer: str = "mov", max_s: float | None = None, deadline: float | None = None,
     clock=None,
 ) -> tuple[AudioClip | None, str | None]:  # fmt: skip
@@ -1301,6 +1365,8 @@ def render_body(ex: VideoExtraction) -> str:
         lines.append(f"- Not read: {ex.error}")
     if ex.frames_skipped == SKIP_DIMENSIONS:
         lines.append("- Frames: not decoded, the picture is larger than the decoding limit")
+    elif ex.frames_skipped == SKIP_CODEC:
+        lines.append("- Frames: not decoded, the video is not H.264 or HEVC")
     elif ex.frames_skipped == SKIP_BUDGET:
         lines.append("- Frames: the time budget for reading this video ran out")
     if ex.frames:
