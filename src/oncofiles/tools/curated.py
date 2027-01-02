@@ -1318,11 +1318,16 @@ def _log_blocked(pid: str, reason: str, n_work: int) -> None:
 # an ordinary patient. At most one onboarding patient gets turns; the others
 # wait in a FIFO queue — a patient that already started its import first,
 # then by enrolment time (curated_settings.updated_at), then id. The active
-# one keeps its slot until its import finishes or it has nothing runnable.
+# one keeps its slot until its import finishes, it has nothing runnable, or it
+# cannot run for a while (its daily page budget is spent, a failure backoff):
+# then it goes to the back of the queue and the next one gets the slot, so one
+# large first import never holds up every other new user. Its own running job
+# is short and keeps the slot.
 
 _import_done: set[str] = set()  # first import finished (sticky for the process)
 _onboarding: dict[str, tuple] = {}  # pid -> FIFO key, active one included
 _onboarding_active: str | None = None
+_YIELDED = 2  # first part of the FIFO key of a patient that gave the slot up
 _round_no = 0
 ROUND_PAUSE_S = 5  # between rounds while work is flowing (a turn takes minutes)
 
@@ -1337,6 +1342,18 @@ def _release_onboarding(pid: str) -> None:
     _onboarding.pop(pid, None)
     if _onboarding_active == pid:
         _onboarding_active = None
+
+
+def _yield_onboarding(pid: str) -> None:
+    """The active patient cannot run now: it goes behind the waiting ones.
+    Nobody waiting = it keeps the slot."""
+    global _onboarding_active
+    if _onboarding_active != pid or pid not in _onboarding or len(_onboarding) < 2:
+        return
+    last = max(_onboarding.values())
+    turn = int(last[1]) + 1 if last[0] == _YIELDED else 1
+    _onboarding[pid] = (_YIELDED, f"{turn:012d}", pid)
+    _onboarding_active = None
 
 
 def _pick_onboarding() -> str | None:
@@ -1405,6 +1422,7 @@ async def _scheduling_reason(db, pid: str) -> str | None:
     if budget > 0:
         st.pages_today = await pages_used_today(db, pid)
         if st.pages_today >= budget:
+            _yield_onboarding(pid)
             return HOLD_PAGE_BUDGET  # until the next UTC day
     return None
 
@@ -1485,6 +1503,7 @@ async def _run_turn(
         reason = "startup_grace"
     elif now < w.not_before:
         reason = "failure_backoff"
+        _yield_onboarding(pid)
     else:
         reason = run_block_reason(pid) or await _scheduling_reason(db, pid)
     if reason:
