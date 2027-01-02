@@ -44,7 +44,7 @@ _STUBS = [
     "syncAccountNote",
     "syncDrivePrompt",
     "syncDriveDisconnect",
-    "syncVisitTabs",
+    "syncPageTabs",
     "syncRecordCard",
     "openPendingSettings",
     "renderStatus",
