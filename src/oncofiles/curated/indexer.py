@@ -106,6 +106,9 @@ TEXT_SOURCE_FRONT_KEYS = (
     "doc_date", PRECISION_KEY, "exclude_extract", "review_needed", "review_reasons",
 )  # fmt: skip
 MAX_TEXT_SOURCE_BYTES = 512 * 1024
+# A text source is written by a person or an app, so page markers in it are its
+# own text, not our reading: with more of them than this it is ONE page.
+MAX_TEXT_SOURCE_PAGES = 40
 _PAGE_RE = re.compile(r"^<!-- page (\d+) -->\s*$", re.M)
 _DATE_PREFIX_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})[-_]")
 _FRONT_RE = re.compile(r"^---\n(.*?)\n---\n?", re.S)
@@ -223,6 +226,16 @@ def split_pages(body: str) -> list[str]:
         end = marks[i + 1].start() if i + 1 < len(marks) else len(body)
         pages.append(body[m.end() : end].strip())
     return pages
+
+
+def text_source_pages(body: str) -> list[str]:
+    """The pages of a text source (``split_pages``); a text that declares more
+    than ``MAX_TEXT_SOURCE_PAGES`` is one page, markers dropped."""
+    pages = split_pages(body)
+    if len(pages) <= MAX_TEXT_SOURCE_PAGES:
+        return pages
+    text = _PAGE_RE.sub("", body).strip()
+    return [text] if text else []
 
 
 def _iso_date(value) -> date | None:
@@ -555,7 +568,8 @@ def scan(
                     rec.unchanged = True
                 else:
                     text = _text_source(drive, item)
-                    front, pages = parse_sidecar(text)
+                    front, _ = parse_sidecar(text)
+                    pages = text_source_pages(_FRONT_RE.sub("", text, count=1))
                     own = {k: front[k] for k in TEXT_SOURCE_FRONT_KEYS if k in front}
                     # no sidecar text: no journal and no override is read
                     _apply_sidecar(rec, own, pages)

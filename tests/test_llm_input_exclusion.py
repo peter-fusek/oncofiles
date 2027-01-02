@@ -86,6 +86,26 @@ async def _doc(db, doc_id, page, *, name, mime, category, extra=None):
     await db.db.commit()
 
 
+async def test_a_document_with_too_many_pages_never_reaches_the_model(db, monkeypatch):
+    """It is skipped with a code (not a failure that is tried again); pages
+    without text do not count."""
+    monkeypatch.setattr(llm_input, "MAX_MODEL_PAGES", 3)
+    await _doc(db, DOC_PDF, PAGE, name=f"d{DOC_PDF}.pdf", mime="application/pdf", category="labs")
+    for number in (2, 3):
+        await db.save_ocr_page(DOC_PDF, number, PAGE, "curated-sidecar")
+    await db.save_ocr_page(DOC_PDF, 4, "  ", "curated-sidecar")
+    await db.db.commit()
+    doc = {"id": DOC_PDF, "category": "labs", "mime_type": "application/pdf"}
+    assert len(await llm_input.load_for_llm(db, PRIMARY_TEST_UUID, doc)) == 4
+    await db.save_ocr_page(DOC_PDF, 5, PAGE, "curated-sidecar")
+    await db.db.commit()
+    loaded = await llm_input.load_for_llm(db, PRIMARY_TEST_UUID, doc)
+    assert loaded == llm_input.Excluded(llm_input.TOO_MANY_PAGES)
+    work = await tool._doc_work(db, PRIMARY_TEST_UUID, doc, lambda *a: pytest.fail("model work"))
+    assert work.blocking is None
+    assert tool._auto_outcome(work.final, {}) == ("skipped", "too_many_pages")
+
+
 @pytest.fixture
 async def seeded(db):
     await _doc(db, DOC_CSV, RAW_PAGE, name=f"d{DOC_CSV}.csv", mime="text/csv", category="other")

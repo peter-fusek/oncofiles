@@ -31,6 +31,11 @@ from oncofiles.curated.ocr_markers import strip_charts_pages
 # ``exclude_extract: true`` in ``structured_metadata`` or in its curated part
 # (``structured_metadata.curated``, mirrored from the sidecar front matter).
 EXCLUDED_RAW_GENOTYPE = "raw_genotype_excluded"
+# One document may not hold the one shared local model for hours: every page
+# costs one to several calls. Longer documents stay readable and searchable;
+# only their values are not read by the model.
+MAX_MODEL_PAGES = 120
+TOO_MANY_PAGES = "too_many_pages"
 RAW_MIME_TYPES = frozenset({
     "text/csv", "text/tab-separated-values", "text/plain", "text/x-vcf", "text/vcf",
     "application/csv",
@@ -149,7 +154,8 @@ async def load_for_llm(db, pid: str, doc: dict) -> list[tuple[int, str]] | Exclu
 
     The document row is checked first (flag, raw export by type / name /
     category / metadata), so an excluded row's pages are never even read;
-    then the page text (rsIDs in a raw export). The ONLY reader of
+    then the page text (rsIDs in a raw export), then the number of pages with
+    text (``MAX_MODEL_PAGES``). The ONLY reader of
     ``document_pages`` for a model call (locked by test).
 
     ``[chart: …]`` blocks (#609) are replaced by ``[chart]`` here: chart axis
@@ -160,6 +166,8 @@ async def load_for_llm(db, pid: str, doc: dict) -> list[tuple[int, str]] | Exclu
     pages = await _pages(db, pid, doc)
     if reason := extraction_exclusion(doc, pages):
         return Excluded(reason)
+    if sum(1 for _, text in pages if text.strip()) > MAX_MODEL_PAGES:
+        return Excluded(TOO_MANY_PAGES)
     return strip_charts_pages(pages)
 
 
