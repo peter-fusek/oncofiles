@@ -257,7 +257,8 @@ def _reset_sse_shutdown_flag():
 # ``tests/test_curated_state_reset.py`` fails when one is missing.
 CURATED_CLEARED = (
     "_runs", "_restoring", "_readme_births", "_auto_no_dob", "_extract_cache", "_propose_cache",
-    "_text_reviews", "_backfill_failures", "_inflight_pages", "_patient_locks", "_watch",
+    "_text_reviews", "_backfill_failures", "_inflight_pages", "_new_records_pages",
+    "_patient_locks", "_watch",
     "_empty_streak", "_probe_stats", "_import_done", "_onboarding", "_startup_index_stats",
     "_reocr_jobs", "_inbox_snapshots", "_job_history", "_startup_index_clock",
 )  # fmt: skip

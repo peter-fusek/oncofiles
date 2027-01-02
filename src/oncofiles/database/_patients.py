@@ -253,6 +253,17 @@ class PatientsMixin:
             row = await cursor.fetchone()
         return int(row[0] or 0)
 
+    async def records_created_since(self, since: str) -> list[str]:
+        """Records people created themselves at or after ``since`` (the first
+        consent row; a record an admin created is never in it)."""
+        async with self.db.execute(
+            """SELECT patient_id FROM patient_consents
+               GROUP BY patient_id
+               HAVING MAX(is_admin) = 0 AND MIN(consented_at) >= ?""",
+            (since,),
+        ) as cursor:
+            return [row[0] for row in await cursor.fetchall()]
+
     async def records_of_same_account(self, *, patient_id: str) -> list[str]:
         """The other records created by the account that created this one (from
         the consent rows; a record an admin created belongs to no account)."""

@@ -142,7 +142,7 @@ class RunOptions:
     # stays in the inbox untouched, listed in ``RunReport.held``.
     doc_cap: int = 0
     docs_existing: int = 0
-    # Returns a reason ("daily_page_budget") when no more model OCR may start
+    # Returns a reason (e.g. "daily_page_budget") when no more model OCR may start
     # now; None = go. Same effect as the cap: the file stays, listed in ``held``.
     ocr_gate: Callable[[], str | None] | None = None
     # #919: filed documents whose name fails the standard are renamed in place
@@ -191,7 +191,7 @@ class RunReport:
     blocked: str | None = None
     waiting_for_source: int = 0
     # #855: files left in place unread, {"source": label, "reason": code}
-    # (document_cap | daily_page_budget). Never moved, never deleted.
+    # (document_cap | daily_page_budget | new_records_page_budget). Never moved, never deleted.
     held: list[dict] = field(default_factory=list)
     # #855: pages the local model OCR'd in this run (cache hits excluded); set
     # by the caller that counts them (tools/curated.py), 0 here.
