@@ -431,3 +431,32 @@ decideOffer('7', 'accept', null).then(function () {
 """
     )
     assert got == [["new"], "new"]
+
+
+@needs_node
+def test_the_ai_button_follows_the_record_shown():
+    """Own record: offered. A record shared with me: only when its owner allowed
+    my assistant (#1217). No record: never."""
+    got = _node(
+        """
+var content = { hidden: false }, bar = { hidden: false }, menu = { hidden: false };
+var isSharedMode, currentPatientId;
+var patientsCache = [{ patient_id: 'own' }, { patient_id: 'no', ai_connector: false },
+                     { patient_id: 'yes', ai_connector: true }, { patient_id: 'old' }];
+var document = { getElementById: function () { return content; },
+                 querySelectorAll: function () { return [bar, menu]; } };
+"""
+        + _fn("syncConnectButtons")
+        + """
+function look(id, shared) {
+  currentPatientId = id; isSharedMode = shared; syncConnectButtons();
+  return [bar.hidden, menu.hidden];
+}
+var out = [look('own', false), look('no', true), look('yes', true), look('old', true)];
+content.hidden = true;
+out.push(look('own', false));
+process.stdout.write(JSON.stringify(out));
+"""
+    )
+    assert [bar for bar, _ in got] == [False, True, False, True, True]
+    assert all(bar == menu for bar, menu in got)

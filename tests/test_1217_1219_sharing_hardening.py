@@ -388,6 +388,20 @@ def _caller(email, sub=SUB):
         yield
 
 
+async def test_the_patient_list_says_where_my_assistant_is_allowed(hdb):
+    mid = await _invite_and_accept(hdb)
+    patient = await hdb.get_patient(A)
+    seen = []
+    for allowed in (False, True, False):
+        await sharing.set_ai_connector(
+            hdb, patient=patient, owner_email=OWNER, member_id=mid, allowed=allowed
+        )
+        with _caller(VIEWER):
+            data = json.loads((await server.api_list_patients(_get(hdb))).body)
+        seen.append([p["ai_connector"] for p in data["shared"]])
+    assert seen == [[False], [True], [False]]
+
+
 async def test_owner_toggles_the_ai_connector_and_renews(hdb):
     mid = await _invite_and_accept(hdb)
     with _caller(OWNER):

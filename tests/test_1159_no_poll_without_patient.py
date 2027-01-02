@@ -42,6 +42,7 @@ _STUBS = [
     "hideNoPatientState",
     "showRefreshFailed",
     "syncAccountNote",
+    "syncConnectButtons",
     "syncDrivePrompt",
     "syncDriveDisconnect",
     "syncPageTabs",

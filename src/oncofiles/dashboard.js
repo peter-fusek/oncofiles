@@ -6897,6 +6897,7 @@
       // #856/#1173: the export is for the owner only (the server refuses a viewer)
       var exportBtn = document.getElementById('patient-export-btn');
       if (exportBtn) exportBtn.hidden = isSharedMode;
+      syncConnectButtons();
       var dataRights = document.getElementById('data-rights-card');
       if (dataRights) dataRights.hidden = isSharedMode;
       if (isAdminMode) { hideMembersCard(); hideLinksBlock(); hideSourcesCard(); hideKeysCard(); hideAssistantsCard(); }
@@ -10282,7 +10283,7 @@
       pageWanted = 'docs';
       syncPageTabs();
       syncAccountNote();
-      document.querySelectorAll('header .connect-btn').forEach(function (b) { b.hidden = true; });
+      syncConnectButtons();
       if (!patientsListOk) showRefreshFailed();
       revealPage();
     }
@@ -10292,7 +10293,16 @@
       if (content) content.hidden = false;
       var empty = document.getElementById('no-patient');
       if (empty) empty.hidden = true;
-      document.querySelectorAll('header .connect-btn').forEach(function (b) { b.hidden = false; });
+      syncConnectButtons();
+    }
+
+    /** "Connect AI assistant" (bar and menu): not without a record, and not for
+     *  a record shared with me whose owner did not allow my assistant (#1217). */
+    function syncConnectButtons() {
+      var content = document.getElementById('patient-content');
+      var shared = isSharedMode && patientsCache.find(function (p) { return p.patient_id === currentPatientId; });
+      var off = !content || content.hidden || (isSharedMode && !(shared && shared.ai_connector === true));
+      document.querySelectorAll('header [data-action="showShareModal"]').forEach(function (b) { b.hidden = off; });
     }
 
     /** U-001: the only word about the connection, and only when a refresh failed. */
