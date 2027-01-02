@@ -385,3 +385,49 @@ def test_guide_illustrations_come_from_a_fixed_list_of_existing_files():
     assert names and all((SRC / "guide" / name).is_file() for name in names)
     for key in re.findall(r'data-guide="([a-z-]+)"', HTML):
         assert f"'{key}': ['/guide/{key}-sk.svg', '/guide/{key}.svg']" in JS, key
+
+
+# ── an invited person ──
+
+
+@needs_node
+def test_an_invitation_comes_before_the_new_patient_dialog():
+    got = _node(
+        """
+var DEMO = false, patientsCache = [], opened = 0, FIRST_VISIT_KEY = 'k';
+var onboardingStatus = { mode: 'open', allowed: true };
+var sessionStorage = { getItem: function () { return null; }, setItem: function () {} };
+var offers = { hidden: false };
+var document = { getElementById: function (id) { return id === 'offers-card' ? offers : null; } };
+function showOnboarding() { opened += 1; }
+"""
+        + _fn("maybeStartFirstVisit")
+        + """
+maybeStartFirstVisit(); var withOffer = opened;
+offers.hidden = true; maybeStartFirstVisit();
+process.stdout.write(JSON.stringify([withOffer, opened]));
+"""
+    )
+    assert got == [0, 1]
+
+
+@needs_node
+def test_an_accepted_record_opens_at_once():
+    got = _node(
+        """
+var offersArmed = '7:accept', shown = [], sharedPatientIds = new Set(['old']);
+var select = { value: '' };
+var document = { getElementById: function () { return select; } };
+function offersStatus() {} function loadOffers() {} function logout() {}
+async function loadPatients() { sharedPatientIds = new Set(['old', 'new']); }
+function switchPatient(id) { shown.push(id); }
+async function fetch() { return { ok: true, status: 200 }; }
+"""
+        + _fn("decideOffer")
+        + """
+decideOffer('7', 'accept', null).then(function () {
+  process.stdout.write(JSON.stringify([shown, select.value]));
+});
+"""
+    )
+    assert got == [["new"], "new"]
