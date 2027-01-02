@@ -601,12 +601,35 @@ def _utc_day_start(now: datetime | None = None) -> str:
     return (now or datetime.now(UTC)).strftime("%Y-%m-%dT00:00:00Z")
 
 
+# All records one account created may together use this many times the daily
+# budget of one record, so more records never mean more of the shared model.
+ACCOUNT_BUDGET_RECORDS = 2
+
+
+async def _with_account_share(db, pid: str, used) -> int:
+    """What counts against one record's daily budget: its own use, or its share
+    of what all records of the same account used, whichever is more.
+    ``used(pid)`` gives one record's use."""
+    own = await used(pid)
+    others = await db.records_of_same_account(patient_id=pid)
+    if not others:
+        return own
+    account = own + sum([await used(other) for other in others])
+    return max(own, account // ACCOUNT_BUDGET_RECORDS)
+
+
 async def pages_used_today(db, pid: str, *, now: datetime | None = None) -> int:
-    """Model pages of this patient's runs started this UTC day (persisted rows)
-    plus the run executing now. Survives restarts: the rows carry the count."""
-    done = await db.curated_model_pages_since(patient_id=pid, since=_utc_day_start(now))
-    with _pages_lock:
-        return done + _inflight_pages.get(pid, 0)
+    """Pages that count against this patient's budget of the UTC day: the model
+    pages of its runs (persisted rows, so restarts keep the count) plus the run
+    executing now, or the account's share (``_with_account_share``)."""
+    since = _utc_day_start(now)
+
+    async def used(one: str) -> int:
+        done = await db.curated_model_pages_since(patient_id=one, since=since)
+        with _pages_lock:
+            return done + _inflight_pages.get(one, 0)
+
+    return await _with_account_share(db, pid, used)
 
 
 def _budget_gate(pid: str, pages_base: int):
@@ -5953,6 +5976,28 @@ async def _auto_record(db, pid: str, docs: list[dict], stage: str, job: dict, co
         logger.info("auto_extract %s doc %s %s: %s/%s", pid[:8], d["id"], stage, state, code)
 
 
+async def _extract_calls_today(db, pid: str) -> int:
+    """Extraction calls that count against this patient's daily budget."""
+    from oncofiles import auto_extract_loop as ax
+    from oncofiles import llm_usage
+
+    async def used(one: str) -> int:
+        return await llm_usage.calls_today(db, one, ax.EXTRACT_CALLERS)
+
+    return await _with_account_share(db, pid, used)
+
+
+async def _over_call_budget(db, patient_ids: set[str]) -> set[str]:
+    """The patients whose extraction calls of this UTC day are used up. No state
+    row is written for them, their documents are due again the next day."""
+    from oncofiles import auto_extract_loop as ax
+
+    budget = ax.daily_call_budget()
+    if budget <= 0:
+        return set()
+    return {pid for pid in sorted(patient_ids) if await _extract_calls_today(db, pid) >= budget}
+
+
 async def _auto_ready_patients(db, plan: list, counts) -> list[tuple[str, list[dict]]]:
     """The planned patients that may run now (not busy, a birth date known)."""
     ready: list[tuple[str, list[dict]]] = []
@@ -6005,6 +6050,17 @@ async def _auto_patient(db, pid: str, picked: list[dict], *, pre_store: str, par
         if reason := _auto_patient_reason(pid):
             counts[f"deferred_{reason}"] += 1
             return True
+        budget = ax.daily_call_budget()
+        if budget > 0:  # asked again before every job: the earlier one spent calls
+            used = await _extract_calls_today(db, pid)
+            if used >= budget:
+                counts["deferred_daily_call_budget"] += 1
+                return True
+            if used * 2 >= budget:
+                # Past half of the day one document at a time; the rest is due in
+                # the next pass. A document is never cut in the middle: it would
+                # start over (its size is bounded by ``llm_input.MAX_MODEL_PAGES``).
+                todo = todo[:1]
         job = await _auto_job(db, pid, todo, stage, pre_store=pre_store, parallel=parallel)
         outages_before = counts[MODEL_UNAVAILABLE]
         await _auto_record(db, pid, todo, stage, job, counts)
@@ -6048,11 +6104,19 @@ async def auto_extract_pass(db) -> Counter:
             if p is not None:
                 patient_ids.append(p.patient_id)
     now = datetime.now(UTC)
-    rows = await db.auto_extract_candidates(
-        since=cfg.since, now=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        lab_categories=ax.LAB_CATEGORIES, clinical_skip_categories=ax.CLINICAL_SKIP_CATEGORIES,
-        max_attempts=ax.MAX_ATTEMPTS, patient_ids=patient_ids,
-    )  # fmt: skip
+    over: set[str] = set()
+    while True:  # the patients over their day's calls never fill the candidate list
+        rows = await db.auto_extract_candidates(
+            since=cfg.since, now=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            lab_categories=ax.LAB_CATEGORIES, clinical_skip_categories=ax.CLINICAL_SKIP_CATEGORIES,
+            max_attempts=ax.MAX_ATTEMPTS, patient_ids=patient_ids, without_patient_ids=sorted(over),
+        )  # fmt: skip
+        found = await _over_call_budget(db, {r["patient_id"] for r in rows})
+        if not found:
+            break
+        over |= found
+    if over:
+        counts["deferred_daily_call_budget"] = len(over)
     counts["candidates"] = len(rows)
     # documents whose stage gave up (out of attempts): counted every pass, so
     # the operator sees them on /readiness (they are never candidates again)

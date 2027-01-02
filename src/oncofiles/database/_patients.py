@@ -253,6 +253,18 @@ class PatientsMixin:
             row = await cursor.fetchone()
         return int(row[0] or 0)
 
+    async def records_of_same_account(self, *, patient_id: str) -> list[str]:
+        """The other records created by the account that created this one (from
+        the consent rows; a record an admin created belongs to no account)."""
+        async with self.db.execute(
+            """SELECT DISTINCT other.patient_id FROM patient_consents mine
+               JOIN patient_consents other ON other.caller_email_hash = mine.caller_email_hash
+               WHERE mine.patient_id = ? AND mine.is_admin = 0 AND other.is_admin = 0
+                 AND other.patient_id <> mine.patient_id""",
+            (patient_id,),
+        ) as cursor:
+            return [row[0] for row in await cursor.fetchall()]
+
     async def get_patient_consents(self, *, patient_id: str) -> list[dict[str, Any]]:
         """Consent rows of one patient, oldest first (#857). Never holds an e-mail."""
         async with self.db.execute(
