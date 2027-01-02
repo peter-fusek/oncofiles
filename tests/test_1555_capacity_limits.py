@@ -159,10 +159,16 @@ async def test_redirect_uri_order_does_not_matter(odb, monkeypatch):
     assert second.client_id == first.client_id
 
 
-async def test_old_registration_is_not_reused(odb, monkeypatch):
+LOOPBACK_CALLBACK = "http://127.0.0.1:7777/callback"
+
+
+@pytest.mark.parametrize(("uri", "reused"), [(CLAUDE_CALLBACK, True), (LOOPBACK_CALLBACK, False)])
+async def test_only_a_vendor_registration_is_reused_after_the_window(odb, monkeypatch, uri, reused):
+    """Everybody of one vendor sends the same registration: the client of two
+    days ago answers it, also with the day's cap used up by other names."""
     monkeypatch.setenv(capacity_limits.DCR_DEDUPE_ENV, "true")
     p = PersistentOAuthProvider(db=odb)
-    first = _client()
+    first = _client(uris=(uri,))
     await p.register_client(first)
     two_days_ago = capacity_limits.window_start(time.time() - 24 * 3600)
     await odb.db.execute(
@@ -170,9 +176,15 @@ async def test_old_registration_is_not_reused(odb, monkeypatch):
         (two_days_ago, first.client_id),
     )
     await odb.db.commit()
-    second = _client()
-    await p.register_client(second)
-    assert second.client_id != first.client_id
+    monkeypatch.setenv(capacity_limits.DCR_ENV, "1")
+    await p.register_client(_client(name="Different Synthetic Connector"))
+    second = _client(uris=(uri,))
+    if reused:
+        await p.register_client(second)
+        assert second.client_id == first.client_id
+    else:
+        with pytest.raises(RegistrationCapacityError):
+            await p.register_client(second)
 
 
 # ── DCR daily cap ────────────────────────────────────────────────────────

@@ -18,6 +18,7 @@ from oncofiles.ratelimit import (
     EXEMPT,
     MCP,
     PUBLIC,
+    REGISTER,
     ClassLimits,
     Limit,
     RateLimitConfig,
@@ -87,6 +88,7 @@ def _cfg(**overrides) -> RateLimitConfig:
     classes = {
         MCP: _cl(Limit(60, 3), Limit(6000, 1000), 1000),
         AUTH: _cl(Limit(60, 2), Limit(6000, 1000), 100),
+        REGISTER: _cl(Limit(60, 2), Limit(6000, 1000), 100),
         API: _cl(Limit(60, 4), Limit(6000, 1000), 500),
         PUBLIC: _cl(Limit(60, 5), Limit(6000, 1000), 100),
     }
@@ -126,7 +128,7 @@ def _scope_with(headers: dict[str, str], ip: str = "203.0.113.7") -> dict:
         ("/mcp/", MCP),
         ("/authorize", AUTH),
         ("/token", AUTH),
-        ("/register", AUTH),
+        ("/register", REGISTER),
         ("/oauth/callback", AUTH),
         ("/dashboard/verify", AUTH),
         ("/api/documents", API),
@@ -241,8 +243,8 @@ async def test_spoofed_xff_from_untrusted_client_does_not_dodge_auth_limit():
     app = _mw()
     async with _client(app, ip="198.51.100.1") as c:
         for i in range(2):
-            await c.post("/register", headers={"x-forwarded-for": f"192.0.2.{i + 10}"})
-        r = await c.post("/register", headers={"x-forwarded-for": "192.0.2.99"})
+            await c.post("/token", headers={"x-forwarded-for": f"192.0.2.{i + 10}"})
+        r = await c.post("/token", headers={"x-forwarded-for": "192.0.2.99"})
     assert r.status_code == 429
 
 
@@ -250,17 +252,35 @@ async def test_xff_from_trusted_proxy_separates_clients():
     app = _mw()
     async with _client(app, ip="172.18.0.2") as c:
         for _ in range(2):
-            await c.post("/register", headers={"x-forwarded-for": "192.0.2.10"})
-        r = await c.post("/register", headers={"x-forwarded-for": "192.0.2.10"})
+            await c.post("/token", headers={"x-forwarded-for": "192.0.2.10"})
+        r = await c.post("/token", headers={"x-forwarded-for": "192.0.2.10"})
         assert r.status_code == 429
-        r = await c.post("/register", headers={"x-forwarded-for": "192.0.2.11"})
+        r = await c.post("/token", headers={"x-forwarded-for": "192.0.2.11"})
         assert r.status_code == 200
 
 
+async def test_a_flood_of_registrations_leaves_sign_in_alone():
+    """Registration is open to anyone: using up its own budget, from many
+    addresses, never answers 429 on a token refresh or a sign-in."""
+    app = RateLimitMiddleware(
+        echo_app, config=RateLimitConfig(static_bearer=STATIC, trusted_proxies=DOCKER),
+        clock=FakeClock(),
+    )  # fmt: skip
+    codes = []
+    for i in range(20):
+        async with _client(app, ip=f"198.51.100.{i + 1}") as c:
+            codes += [(await c.post("/register")).status_code for _ in range(10)]
+    assert codes.count(200) == ratelimit.DEFAULTS[REGISTER].anon_global.burst
+    async with _client(app, ip="198.51.100.1") as c:
+        assert (await c.post("/token")).status_code == 200
+        assert (await c.post("/dashboard/verify")).status_code == 200
+
+
 def test_auth_principal_limit_raised_without_trusted_proxies():
-    a = _mw(trusted_proxies=()).limits[AUTH]
-    assert a.principal == a.global_
-    assert _mw().limits[AUTH].principal == Limit(60, 2)
+    for name in (AUTH, REGISTER):
+        a = _mw(trusted_proxies=()).limits[name]
+        assert a.principal == a.global_
+        assert _mw().limits[name].principal == Limit(60, 2)
 
 
 # ── each bucket + 429 ─────────────────────────────────────────────────────────

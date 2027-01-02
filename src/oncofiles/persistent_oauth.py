@@ -1145,11 +1145,25 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
         "none"`` and no secret, on the request AND the stored row): DCR is
         open and the vendor callbacks are public, so handing a stored
         client_secret to an anonymous registrant with identical metadata
-        would disclose another client's secret."""
+        would disclose another client's secret.
+
+        A registration that names only the fixed vendor callbacks is compared
+        with every known client, whatever its age: each person of that vendor
+        sends the same one, so a day's cap used up by others never stops it."""
         if not self._db or not _is_public_client(client_info):
             return False  # a confidential client always gets its own secret
         key = _registration_key(client_info)
         now = int(time.time())
+        uris = client_info.redirect_uris or []
+        if uris and not any(is_loopback_redirect(u) for u in uris):
+            for existing in self.clients.values():
+                if (
+                    existing.client_name == client_info.client_name
+                    and _is_public_client(existing)
+                    and _registration_key(existing) == key
+                ):
+                    self._take_identity(client_info, existing)
+                    return True
         try:
             async with self._db.db.execute(
                 "SELECT client_id, client_info_json FROM mcp_oauth_clients "
@@ -1171,17 +1185,23 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                 continue
             if _registration_key(existing) != key:
                 continue
-            for field in (
-                "client_id",
-                "client_id_issued_at",
-                "client_secret",
-                "client_secret_expires_at",
-            ):
-                setattr(client_info, field, getattr(existing, field))
-            self.clients[existing.client_id] = existing
-            logger.info("MCP OAuth register: identical registration reused (dedupe)")
+            self._take_identity(client_info, existing)
             return True
         return False
+
+    def _take_identity(
+        self, client_info: OAuthClientInformationFull, existing: OAuthClientInformationFull
+    ) -> None:
+        """Answer a registration with the identical client that exists already."""
+        for field in (
+            "client_id",
+            "client_id_issued_at",
+            "client_secret",
+            "client_secret_expires_at",
+        ):
+            setattr(client_info, field, getattr(existing, field))
+        self.clients[existing.client_id] = existing
+        logger.info("MCP OAuth register: identical registration reused (dedupe)")
 
     async def _persist_client_capped(
         self, client_info: OAuthClientInformationFull, cap: int

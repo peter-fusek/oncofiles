@@ -9,8 +9,11 @@ Model
 Every HTTP request is put into one *route class*:
 
 ``mcp``     ``/mcp`` (MCP streamable-http — tool calls, uploads)
-``auth``    OAuth / login endpoints (``/authorize``, ``/token``, ``/register``,
-            ``/revoke``, ``/oauth/*``, ``/dashboard/verify``) — stricter, IP-keyed
+``auth``    OAuth / login endpoints (``/authorize``, ``/token``, ``/revoke``,
+            ``/oauth/*``, ``/dashboard/verify``) — stricter, IP-keyed
+``register`` ``/register`` (an app registers itself, open to anyone): per-IP and
+            global buckets and a body cap of their own, so a flood of
+            registrations never stops sign-in or a token refresh
 ``api``     dashboard JSON API (``/api/*``, ``/dashboard/config``) and the operator
             MCP endpoint ``/ops/mcp`` (#887)
 ``inbound`` the inbound mail webhooks ``/inbound/*`` (#950): their own buckets,
@@ -143,18 +146,20 @@ logger = logging.getLogger(__name__)
 EXEMPT = "exempt"
 MCP = "mcp"
 AUTH = "auth"
+REGISTER = "register"
 API = "api"
 PUBLIC = "public"
 INBOUND = "inbound"
 QLINK = "qlink"
 SLINK = "slink"
 INGEST = "ingest"
-CLASSES = (MCP, AUTH, API, PUBLIC, INBOUND, QLINK, SLINK, INGEST)
+CLASSES = (MCP, AUTH, REGISTER, API, PUBLIC, INBOUND, QLINK, SLINK, INGEST)
 
 _EXEMPT_PATHS = frozenset({"/health"})
 _AUTH_PATHS = frozenset(
-    {"/authorize", "/authorize/consent", "/token", "/register", "/revoke", "/dashboard/verify"}
+    {"/authorize", "/authorize/consent", "/token", "/revoke", "/dashboard/verify"}
 )
+_REGISTER_PATHS = frozenset({"/register"})
 _AUTH_PREFIXES = ("/oauth/",)
 _API_PATHS = frozenset({"/dashboard/config"})
 # Unauthenticated JSON the landing reads (env only, no DB): class public.
@@ -177,7 +182,7 @@ def well_formed_link(path: str) -> bool:
     return bool(_SLINK_TOKEN.match(path or ""))
 
 
-_JSON_CLASSES = frozenset({MCP, API, AUTH, INBOUND, INGEST})
+_JSON_CLASSES = frozenset({MCP, API, AUTH, REGISTER, INBOUND, INGEST})
 # Paths with their own body limit (bytes); the class buckets still apply.
 UPLOAD_PATHS = frozenset({"/api/upload"})
 DEFAULT_UPLOAD_MAX_BODY_BYTES = 26 * 1024 * 1024
@@ -209,6 +214,8 @@ def classify(path: str) -> str:
         return MCP
     if path in _AUTH_PATHS or path.startswith(_AUTH_PREFIXES):
         return AUTH
+    if path in _REGISTER_PATHS:
+        return REGISTER
     if path in _PUBLIC_API_PATHS:
         return PUBLIC
     if path in _API_PATHS or path.startswith(_API_PREFIXES):
@@ -341,6 +348,8 @@ class ClassLimits:
 DEFAULTS: dict[str, ClassLimits] = {
     MCP: ClassLimits(Limit(120, 60), Limit(600, 200), Limit(60, 30), 10 * 1024 * 1024),
     AUTH: ClassLimits(Limit(30, 20), Limit(120, 60), Limit(120, 60), 64 * 1024),
+    # a registration is a small JSON (a name and a few addresses)
+    REGISTER: ClassLimits(Limit(10, 10), Limit(60, 30), Limit(60, 30), 16 * 1024),
     API: ClassLimits(Limit(300, 120), Limit(1200, 400), Limit(120, 60), 1024 * 1024),
     PUBLIC: ClassLimits(Limit(300, 150), Limit(1200, 400), Limit(1200, 400), 64 * 1024),
     # One provider posting mail: per-IP and global buckets of their own.
@@ -433,7 +442,7 @@ class RateLimitConfig:
 
     @classmethod
     def from_env(cls, static_bearer: str = "") -> RateLimitConfig:
-        """Read env vars. Per class ``X`` in MCP/AUTH/API/PUBLIC/INBOUND/QLINK/SLINK/INGEST:
+        """Read env vars. Per class ``X`` of ``CLASSES`` (upper case):
         ``RATE_LIMIT_X_PER_MIN``, ``RATE_LIMIT_X_BURST``,
         ``RATE_LIMIT_X_GLOBAL_PER_MIN``, ``RATE_LIMIT_X_GLOBAL_BURST``,
         ``RATE_LIMIT_X_ANON_PER_MIN``, ``RATE_LIMIT_X_ANON_BURST``,
@@ -717,7 +726,7 @@ def principal_for(
     is counted under ``"ip:" + principal.ip`` by the middleware
     (``RateLimitMiddleware.bucket_key``), never under a key of its own."""
     ip = client_ip(scope, cfg.trusted_proxies, cfg.trusted_proxy_names)
-    if cfg.ip_only or route_class in (AUTH, INBOUND, QLINK, SLINK, INGEST):
+    if cfg.ip_only or route_class in (AUTH, REGISTER, INBOUND, QLINK, SLINK, INGEST):
         return Principal("ip:" + ip, trusted=False, ip=ip)
     auth = _header(scope, b"authorization").strip()
     if auth[:7].lower() == "bearer ":
@@ -775,12 +784,13 @@ class RateLimitMiddleware:
         if not config.trusted_proxies and not config.trusted_proxy_names:
             # No trusted proxy → every client may share one address; a strict
             # per-IP auth bucket would silently be a second global bucket.
-            a = limits[AUTH]
-            raised = Limit(
-                max(a.principal.per_minute, a.global_.per_minute),
-                max(a.principal.burst, a.global_.burst),
-            )
-            limits[AUTH] = replace(a, principal=raised)
+            for name in (AUTH, REGISTER):
+                a = limits[name]
+                raised = Limit(
+                    max(a.principal.per_minute, a.global_.per_minute),
+                    max(a.principal.burst, a.global_.burst),
+                )
+                limits[name] = replace(a, principal=raised)
         self.limits = limits
         # Per-address limit of untrusted callers: at most a share of the
         # class's anonymous global bucket, so one address cannot empty it.
