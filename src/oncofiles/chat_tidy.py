@@ -365,7 +365,7 @@ class Composite:
     @classmethod
     def from_rows(cls, rows: list[dict], vocab: Vocabulary) -> tuple[Composite, ...]:
         """TRUSTED rows only (security review of #1582): source ``user``, or a
-        row a person confirmed a fact from (``confirmations`` >= 1). A model
+        row a person confirmed a fact of this record from. A model
         proposal nobody confirmed was learned during some other save and is
         never reused alone. Rows whose components are not all known lab-side
         codes are left out too (a composite that cannot be split is none)."""
@@ -382,12 +382,11 @@ class Composite:
 
 
 def is_trusted_row(row: dict) -> bool:
-    """A learned composite row may split without the model (#1582)."""
-    try:
-        confirmations = int(row.get("confirmations") or 0)
-    except (TypeError, ValueError):
-        confirmations = 0
-    return row.get("source") == "user" or confirmations >= 1
+    """A learned composite row may split without the model (#1582): source
+    ``user``, or a person confirmed such a split in this very record. Another
+    record's confirmation never counts: one account must not decide how the
+    numbers of everybody else are read."""
+    return row.get("source") == "user" or bool(row.get("confirmed_here"))
 
 
 def composite_from_codes(
