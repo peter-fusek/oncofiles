@@ -365,6 +365,7 @@ REASONS: dict[str, ErrorCode] = {
     "deprecated": E.TOOL_NOT_AVAILABLE,
     # limits and content
     "daily_limit": E.QUOTA_EXCEEDED,
+    "record_limit": E.QUOTA_EXCEEDED,
     "signup_capacity": E.QUOTA_EXCEEDED,
     "document_limit": E.QUOTA_EXCEEDED,
     "raw_genotype_excluded": E.CONTENT_EXCLUDED,

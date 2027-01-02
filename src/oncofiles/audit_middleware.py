@@ -160,15 +160,19 @@ class AuditMiddleware(Middleware):
             reset_call_secrets(secrets_token)
             duration_ms = int((time.perf_counter() - start) * 1000)
             patient_id = attributed_patient(resolved)
+            write_row, row_note = _row_verdict(
+                patient_id, auth_method, caller_email_hash, key_id, status
+            )
 
             # Fire-and-forget: audit log write runs in background
             try:
                 fastmcp_ctx = context.fastmcp_context
-                if fastmcp_ctx and hasattr(fastmcp_ctx, "request_context"):
+                if write_row and fastmcp_ctx and hasattr(fastmcp_ctx, "request_context"):
                     db = fastmcp_ctx.request_context.lifespan_context.get("db")
                     if db:
                         session_id = _get_session_id(context)
                         input_summary = _summarize_input(context.message, tool_name)
+                        input_summary += row_note
                         # Bounded fire-and-forget: drop oldest if at capacity
                         if len(_audit_tasks) >= _MAX_AUDIT_TASKS:
                             logger.warning(
@@ -236,6 +240,36 @@ def _caller_identity(context: MiddlewareContext[Any]) -> tuple[str, str | None, 
     except Exception:
         logger.debug("Audit caller identity failed", exc_info=True)
         return "", None, ""
+
+
+# the operator's own ways in (the static token, stdio): always logged
+_OPERATOR_AUTH = frozenset({"static_bearer", "stdio"})
+
+
+def _row_verdict(patient_id, auth_method, caller_email_hash, key_id, status) -> tuple[bool, str]:
+    """``(store the row, note for it)``: only a call without a record is ever
+    left out, once its caller has used up the day's log rows
+    (``write_limits.log_row``)."""
+    from oncofiles import write_limits
+    from oncofiles.constants import SYSTEM_NO_PATIENT
+
+    if patient_id != SYSTEM_NO_PATIENT or auth_method in _OPERATOR_AUTH:
+        return True, ""
+    caller = caller_email_hash or key_id or _token_digest() or auth_method or ""
+    return write_limits.log_row(caller, failed=status != "ok")
+
+
+def _token_digest() -> str | None:
+    """A digest of the call's own token, for callers without an account."""
+    try:
+        from fastmcp.server.dependencies import get_access_token
+
+        from oncofiles.persistent_oauth import token_digest
+
+        token = get_access_token()
+        return token_digest(token.token) if token and token.token else None
+    except Exception:
+        return None
 
 
 def _caller_key_id() -> str | None:

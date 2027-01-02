@@ -33,6 +33,7 @@ from typing import Any
 from fastmcp import Context
 
 from oncofiles import care_workspace as rules
+from oncofiles import write_limits
 from oncofiles.care_workspace import CareError
 from oncofiles.tools._helpers import _get_db, _is_admin_caller, _resolve_patient_id
 
@@ -149,6 +150,9 @@ async def _upsert(ctx, area: _Area, item: Any, expected_version: Any, actor: str
             if expected_version is not None:
                 return _out({"error": "not_found", "external_id": ext})
             values = area.finish(None, values)
+            over = await write_limits.refusal(db, pid, area.area)
+            if over:
+                return _out(over)
             try:
                 await db.care_insert(area=area.area, patient_id=pid, values=values, actor=who,
                                      actor_hash=_who())  # fmt: skip
@@ -168,6 +172,9 @@ async def _upsert(ctx, area: _Area, item: Any, expected_version: Any, actor: str
         changes = area.finish(current, changes)
         if not changes:
             return _out({"updated": False, area.key: await _view(db, pid, area, current)})
+        over = await write_limits.refusal(db, pid, area.area, adding=0)
+        if over:
+            return _out(over)
         archiving = changes.get("status") == "archived" and current.get("status") != "archived"
         new_version = await db.care_update(
             area=area.area, patient_id=pid, item_id=current["id"],
@@ -221,7 +228,12 @@ async def _import(ctx, area: _Area, items: Any, dry_run: bool, actor: str,
         return _out(exc.to_dict())
     report = {"dry_run": dry_run, "would_create" if dry_run else "created": len(new),
               "skipped_existing": skipped}  # fmt: skip
-    if dry_run or not new:
+    if not new:
+        return _out(report)
+    over = await write_limits.refusal(db, pid, area.area, adding=len(new))
+    if over:
+        return _out(over)
+    if dry_run:
         return _out(report)
     try:
         await db.care_import(area=area.area, patient_id=pid, items=new, actor=who,
