@@ -582,6 +582,13 @@ async def preview_gate(db, pid: str, *, now: datetime | None = None) -> str | No
 _inflight_pages: dict[str, int] = {}
 _pages_lock = threading.Lock()
 HOLD_PAGE_BUDGET = "daily_page_budget"
+HOLD_NEW_RECORDS = "new_records_page_budget"
+
+# A record somebody created this recently shares one daily page budget with all
+# other new ones, so many new accounts at once never take the shared model from
+# the people who already use it. An older record is never held by it.
+NEW_RECORD_DAYS = 30
+_new_records_pages: dict[str, int] = {}  # UTC day -> pages last seen (operator view)
 
 
 def scheduling_settings() -> tuple[int, int]:
@@ -595,6 +602,12 @@ def scheduling_settings() -> tuple[int, int]:
     budget = max(0, int(os.environ.get("CURATED_DAILY_PAGE_BUDGET", "300")))
     min_pending = max(1, int(os.environ.get("CURATED_ONBOARDING_MIN_PENDING", "10")))
     return budget, min_pending
+
+
+def new_records_budget() -> int:
+    """``CURATED_NEW_RECORDS_DAILY_PAGES`` (runtime env, default 900, 0 = off):
+    pages of all new records together per UTC day."""
+    return max(0, int(os.environ.get("CURATED_NEW_RECORDS_DAILY_PAGES", "900")))
 
 
 def _utc_day_start(now: datetime | None = None) -> str:
@@ -632,17 +645,47 @@ async def pages_used_today(db, pid: str, *, now: datetime | None = None) -> int:
     return await _with_account_share(db, pid, used)
 
 
-def _budget_gate(pid: str, pages_base: int):
-    """Per-document check inside a run: stop starting new OCR once the day's
-    budget is used (the document in progress finishes; the rest stays)."""
-    budget, _ = scheduling_settings()
+async def new_records_pages_today(db, pid: str, *, now: datetime | None = None) -> int | None:
+    """Model pages of the UTC day of all new records together, or None when this
+    record is not new (or the shared budget is off)."""
+    budget = new_records_budget()
     if budget <= 0:
+        return None
+    now = now or datetime.now(UTC)
+    new = await db.records_created_since(
+        (now - timedelta(days=NEW_RECORD_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
+    if pid not in new:
+        return None
+    since = _utc_day_start(now)
+    used = sum([await db.curated_model_pages_since(patient_id=one, since=since) for one in new])
+    with _pages_lock:
+        used += sum(_inflight_pages.get(one, 0) for one in new)
+    day = since[:10]
+    if used >= budget > _new_records_pages.get(day, 0):  # once a day
+        logger.warning("curated: daily page budget of the new records is used up (%d)", budget)
+    _new_records_pages.clear()
+    _new_records_pages[day] = used
+    return used
+
+
+def _budget_gate(pid: str, pages_base: int, new_base: int | None = None):
+    """Per-document check inside a run: stop starting new OCR once the day's
+    budget is used (the document in progress finishes; the rest stays).
+    ``new_base``: what all new records used so far, None for an older record."""
+    budget, _ = scheduling_settings()
+    shared = new_records_budget() if new_base is not None else 0
+    if budget <= 0 and shared <= 0:
         return None
 
     def gate() -> str | None:
         with _pages_lock:
-            used = pages_base + _inflight_pages.get(pid, 0)
-        return HOLD_PAGE_BUDGET if used >= budget else None
+            running = _inflight_pages.get(pid, 0)
+        if budget > 0 and pages_base + running >= budget:
+            return HOLD_PAGE_BUDGET
+        if shared > 0 and new_base + running >= shared:
+            return HOLD_NEW_RECORDS
+        return None
 
     return gate
 
@@ -710,7 +753,7 @@ async def _prepare(db, pid: str, *, dry_run: bool, max_docs: int | None, max_act
         backfill_attempts=await backfill_failures(db, pid),
         doc_cap=max(0, config.MAX_DOCUMENTS_PER_PATIENT),
         docs_existing=await db.count_documents(patient_id=pid),
-        ocr_gate=_budget_gate(pid, pages_base),
+        ocr_gate=_budget_gate(pid, pages_base, await new_records_pages_today(db, pid)),
         # #919 item 4: filed documents held in review with no recognised reason
         stale_review_ids=await db.curated_stale_review_ids(patient_id=pid),
     )
@@ -1447,6 +1490,10 @@ async def _scheduling_reason(db, pid: str) -> str | None:
         if st.pages_today >= budget:
             _yield_onboarding(pid)
             return HOLD_PAGE_BUDGET  # until the next UTC day
+    shared = await new_records_pages_today(db, pid)
+    if shared is not None and shared >= new_records_budget():
+        _yield_onboarding(pid)
+        return HOLD_NEW_RECORDS  # until the next UTC day
     return None
 
 
@@ -1669,6 +1716,8 @@ def scheduling_detail() -> dict:
         "onboarding_queue": onboarding_queue(),
         "onboarding_min_pending": min_pending,
         "daily_page_budget": budget,
+        "new_records_page_budget": new_records_budget(),
+        "new_records_pages_today": _new_records_pages.get(_utc_day_start()[:10], 0),
         "document_cap": config.MAX_DOCUMENTS_PER_PATIENT,
     }
 

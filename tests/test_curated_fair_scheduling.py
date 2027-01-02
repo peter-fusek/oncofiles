@@ -474,6 +474,63 @@ async def test_records_made_by_an_admin_are_no_account(db):
     assert await tool.pages_used_today(db, SMALL, now=NOW) == 0
 
 
+async def _created_days_ago(db, pid: str, account: str, days: int, *, is_admin: int = 0) -> None:
+    await _created_by(db, pid, account, is_admin=is_admin)
+    await db.db.execute(
+        "UPDATE patient_consents SET consented_at = ? WHERE patient_id = ?",
+        (_at(NOW - timedelta(days=days)), pid),
+    )
+    await db.db.commit()
+
+
+async def test_new_records_of_all_accounts_share_one_budget(db, monkeypatch):
+    monkeypatch.setenv("CURATED_NEW_RECORDS_DAILY_PAGES", "100")
+    admins = "00000000-0000-4000-8000-00000000b005"
+    await _created_days_ago(db, BIG, "account-a", 2)
+    await _created_days_ago(db, SMALL, "account-b", 29)
+    await _created_days_ago(db, LATE, "account-c", 31)  # an established record
+    await _created_days_ago(db, admins, "admin", 1, is_admin=1)
+    today = _at(NOW.replace(hour=1))
+    for pid in (BIG, LATE, admins):
+        await _run_row(db, pid, pages=60, started_at=today)
+    await _run_row(db, SMALL, pages=70, started_at=_at(NOW - timedelta(days=1)))  # yesterday
+    assert await tool.new_records_pages_today(db, SMALL, now=NOW) == 60
+    tool._inflight_pages[BIG] = 5
+    assert await tool.new_records_pages_today(db, SMALL, now=NOW) == 65
+    assert await tool.new_records_pages_today(db, LATE, now=NOW) is None
+    assert await tool.new_records_pages_today(db, admins, now=NOW) is None
+    monkeypatch.setenv("CURATED_NEW_RECORDS_DAILY_PAGES", "0")
+    assert await tool.new_records_pages_today(db, BIG, now=NOW) is None
+
+
+async def test_used_up_new_records_wait_and_an_older_record_does_not(db, sched, monkeypatch):
+    pending, turns, _ = sched
+    monkeypatch.setenv("CURATED_NEW_RECORDS_DAILY_PAGES", "50")
+    now = datetime.now(UTC)
+    for pid, account, days in ((BIG, "a", 1), (SMALL, "b", 1), (LATE, "c", 60)):
+        await _created_by(db, pid, account)
+        await db.db.execute(
+            "UPDATE patient_consents SET consented_at = ? WHERE patient_id = ?",
+            (_at(now - timedelta(days=days)), pid),
+        )
+    await _spend_today(db, BIG, 50)
+    pending[SMALL], pending[LATE] = _pending(1, "s"), _pending(1, "l")
+    await _round(db, [SMALL, LATE])
+    assert [pid for pid, _ in turns] == [LATE]
+    assert tool._probe_stats[SMALL].last_blocked_reason == "new_records_page_budget"
+    assert tool.scheduling_detail()["new_records_pages_today"] == 50
+
+
+def test_the_gate_of_a_run_stops_at_the_shared_budget(monkeypatch):
+    monkeypatch.setenv("CURATED_DAILY_PAGE_BUDGET", "300")
+    monkeypatch.setenv("CURATED_NEW_RECORDS_DAILY_PAGES", "100")
+    gate = tool._budget_gate(BIG, 0, 98)
+    assert gate() is None
+    tool._inflight_pages[BIG] = 2
+    assert gate() == "new_records_page_budget"
+    assert tool._budget_gate(BIG, 0, None)() is None  # an established record
+
+
 async def test_budget_zero_disables_the_check(db, sched, monkeypatch):
     pending, turns, _ = sched
     monkeypatch.setenv("CURATED_DAILY_PAGE_BUDGET", "0")
