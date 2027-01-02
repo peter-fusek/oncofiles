@@ -138,7 +138,7 @@ def encode(path: Path, *, seconds: float = 3.0, amp: float = 0.3, audio: bool = 
     with av.open(str(path), mode="w", format="mov") as out:
         out.metadata["creation_time"] = f"{REC_ISO}T08:15:00.000000Z"
         if video_stream:
-            vs = out.add_stream("mpeg4", rate=10)
+            vs = out.add_stream("h264", rate=10)
             vs.width, vs.height, vs.pix_fmt = 64, 48, "yuv420p"
         if audio:
             aus = out.add_stream("aac", rate=rate)

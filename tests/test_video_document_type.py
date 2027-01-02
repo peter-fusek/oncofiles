@@ -337,16 +337,20 @@ def test_a_container_without_media_decodes_no_frame():
     frames, skipped = video.decode_frames(fh, [1.0, 2.0])
     assert [png for _, png in frames] == [None, None]
     # no real media: refused (fail closed on undeclared size) or nothing decodes
-    assert skipped in (None, video.SKIP_NOT_OPENED, video.SKIP_NO_STREAM, video.SKIP_DIMENSIONS)
+    assert skipped in (
+        None, video.SKIP_NOT_OPENED, video.SKIP_NO_STREAM, video.SKIP_DIMENSIONS, video.SKIP_CODEC,
+    )  # fmt: skip
 
 
-def _encode(path: Path, *, seconds: int = 4, fps: int = 10, size=(64, 48)) -> None:
+def _encode(
+    path: Path, *, seconds: int = 4, fps: int = 10, size=(64, 48), codec: str = "h264"
+) -> None:
     """A real (synthetic) MP4 encoded by PyAV: flat colour frames, an invented
     creation time in the container metadata."""
     av = pytest.importorskip("av")
     with av.open(str(path), mode="w") as out:
         out.metadata["creation_time"] = f"{REC_ISO}T08:15:00.000000Z"
-        stream = out.add_stream("mpeg4", rate=fps)
+        stream = out.add_stream(codec, rate=fps)
         stream.width, stream.height, stream.pix_fmt = size[0], size[1], "yuv420p"
         for i in range(seconds * fps):
             frame = av.VideoFrame(size[0], size[1], "rgb24")
@@ -933,8 +937,8 @@ class _FakeFrame:
 
 
 class _FakeContainer:
-    def __init__(self, frames, width=64, height=48):
-        ctx = SimpleNamespace(width=width, height=height)
+    def __init__(self, frames, width=64, height=48, codec="h264"):
+        ctx = SimpleNamespace(name=codec, width=width, height=height)
         stream = SimpleNamespace(time_base=Fraction(1, 1000), codec_context=ctx)
         self.streams = SimpleNamespace(video=[stream])
         self.frames, self.decoded, self.seeks, self.closed = frames, 0, 0, False
