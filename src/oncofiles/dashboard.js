@@ -3436,7 +3436,15 @@
         if (action === 'accept') {
           offersStatus('Prístup je prijatý. Pacienta nájdete v zozname pacientov.',
             'Access accepted. You will find the patient in the patient list.');
+          var before = sharedPatientIds;
           await loadPatients();
+          // open what was just accepted (the page may still say "no patient")
+          var added = Array.from(sharedPatientIds).filter(function (pid) { return !before.has(pid); })[0];
+          if (added) {
+            document.getElementById('patient-select').value = added;
+            switchPatient(added);
+            return;
+          }
         } else {
           offersStatus('Odmietnuté.', 'Declined.');
         }
@@ -7548,6 +7556,9 @@
     var FIRST_VISIT_KEY = 'oncofiles_first_visit_wizard';
     function maybeStartFirstVisit() {
       if (DEMO || patientsCache.length !== 0) return;
+      // an invited person answers the invitation first: no dialog over it
+      var offers = document.getElementById('offers-card');
+      if (offers && !offers.hidden) return;
       if (!onboardingStatus || onboardingStatus.mode !== 'open' || onboardingStatus.allowed !== true) return;
       try {
         if (sessionStorage.getItem(FIRST_VISIT_KEY)) return;
