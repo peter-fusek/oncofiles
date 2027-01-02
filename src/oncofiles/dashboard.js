@@ -86,7 +86,7 @@
       rrConfirmCheck: 1, rrConfirmGo: 1, rrSelectPatient: 1, rrStart: 1, rrToggle: 1,
       saveAppleHealthSettings: 1, saveCalendarSelection: 1, saveExerciseCorrection: 1,
       saveExerciseLink: 1, saveGmailLabel: 1, saveHealthFactCorrection: 1,
-      saveRecordSubject: 1, searchDocs: 1, selectPatient: 1, sendAppleHealthExport: 1,
+      savePatientDetails: 1, saveRecordSubject: 1, searchDocs: 1, selectPatient: 1, sendAppleHealthExport: 1,
       sendChat: 1, setDashLang: 1, setDocFilter: 1, setDocView: 1, setGridSort: 1,
       setLifecycleMails: 1, setLlmUsageDays: 1, setLlmUsageGroup: 1, setQuarantineView: 1,
       setSchedFilter: 1, setTipsPref: 1, showDocList: 1, showExercise: 1,
@@ -145,6 +145,8 @@
       confirmAgentRule: 1, dismissAgentRule: 1,
       // #1557: setting whose record this is writes
       saveRecordSubject: 1,
+      // the name, date of birth and record type are written on the server
+      savePatientDetails: 1,
       // #1024: sendChat is NOT here: in the demo it answers from the scripted
       // set inside the page (demoSendChat) and never sends anything
       // #1022: deleting and restoring a saved conversation write on the server
@@ -2121,6 +2123,7 @@
       if (path === '/api/trial-status') return d.trial_status;
       if (path === '/api/onboarding') return d.onboarding;  // #1172: invented progress
       if (path === '/api/inbound-quarantine') return d.inbound_quarantine;
+      if (path === '/api/patient-details') return d.patient_details;  // the invented patient
       if (path === '/api/members') return d.members;  // #1173: invented people with access
       if (path === '/api/invitations') return { invitations: [] };  // #1173: none in the demo
       if (path === '/api/public-links') return d.public_links;  // #1173 slice B: invented links
@@ -6951,7 +6954,100 @@
       // #1023: the chat is the caregiver's only (an admin's read-only view has none).
       updateChatVisibility();
       renderRecordCard();  // #1557: whose record this is (owner only)
+      renderDetailsCard();
     }
+
+    // ── Patient details (the owner's settings) ──────────────────────────────
+    // Name, date of birth and record type. Read only when the row is opened,
+    // for the patient selected then; only the fields the person changed are
+    // sent. An assistant cannot change them (tools.patient).
+    var detailsShown = null;  // {patient_id, name, date_of_birth, patient_type} in the form
+
+    function detailsStatus(sk, en) {
+      var el = document.getElementById('details-status');
+      if (!el) return;
+      if (!sk) { el.hidden = true; el.textContent = ''; return; }
+      setI18n(el, sk, en);
+      el.hidden = false;
+    }
+
+    function fillDetails(data) {
+      detailsShown = data;
+      document.getElementById('details-name').value = data ? data.name : '';
+      document.getElementById('details-dob').value = data ? data.date_of_birth : '';
+      document.getElementById('details-type').value = data ? data.patient_type : 'oncology';
+      document.getElementById('details-save-btn').disabled = !data;
+    }
+
+    function renderDetailsCard() {
+      var card = document.getElementById('details-card');
+      if (!card) return;
+      var own = patientsCache.some(function (x) { return x.patient_id === currentPatientId; });
+      card.hidden = !own || isAdminMode;
+      if (!card.hidden && detailsShown && detailsShown.patient_id === currentPatientId) return;
+      fillDetails(null);
+      detailsStatus('', '');
+      if (!card.hidden && card.querySelector('details').open) loadDetails();
+    }
+
+    async function loadDetails() {
+      var pid = currentPatientId;
+      if (!pid || isAdminMode || (detailsShown && detailsShown.patient_id === pid)) return;
+      try {
+        var data = await apiFetch('/api/patient-details');
+        if (pid !== currentPatientId) return;  // another patient was chosen meanwhile
+        fillDetails({ patient_id: pid, name: loc(data, 'name') || '', date_of_birth: data.date_of_birth || '',
+          patient_type: data.patient_type });
+        detailsStatus('', '');
+      } catch (e) {
+        if (pid === currentPatientId) detailsStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
+      }
+    }
+
+    async function savePatientDetails() {
+      if (isAdminMode || !detailsShown || detailsShown.patient_id !== currentPatientId) return;
+      var pid = currentPatientId;
+      var now = {
+        name: document.getElementById('details-name').value.trim(),
+        date_of_birth: document.getElementById('details-dob').value,
+        patient_type: document.getElementById('details-type').value
+      };
+      var body = { patient_id: pid };
+      Object.keys(now).forEach(function (k) { if (now[k] !== detailsShown[k]) body[k] = now[k]; });
+      var btn = document.getElementById('details-save-btn');
+      btn.disabled = true;
+      try {
+        var resp = await fetch('/api/patient-details', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        });
+        if (resp.status === 401) { logout(); return; }
+        var data = null;
+        try { data = await resp.json(); } catch (e) { data = null; }
+        if (pid !== currentPatientId) return;
+        btn.disabled = false;
+        if (!resp.ok || !data) {
+          if (data && data.field === 'name') detailsStatus('Zadajte meno pacienta.', 'Enter the patient name.');
+          else if (data && data.field === 'date_of_birth') {
+            detailsStatus('Zadajte skutočný dátum narodenia, ktorý nie je v budúcnosti.', 'Enter a real date of birth that is not in the future.');
+          } else detailsStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
+          return;
+        }
+        fillDetails({ patient_id: pid, name: data.name, date_of_birth: data.date_of_birth, patient_type: data.patient_type });
+        detailsStatus('Uložené.', 'Saved.');
+        if (body.name !== undefined) await loadPatients();  // the selector shows the name
+      } catch (e) {
+        if (pid !== currentPatientId) return;
+        btn.disabled = false;
+        detailsStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
+      }
+    }
+
+    (function () {
+      var row = document.querySelector('#details-card details');
+      if (row) row.addEventListener('toggle', function () { if (row.open) loadDetails(); });
+    })();
 
     // ── #1557: whose record this is (the owner's settings) ──────────────────
     // An assistant's write lands in a record only when the record says whose
@@ -7259,7 +7355,7 @@
     // ── Settings and connections (collapsed, B10) ──
     // Mails and the connector link here: #settings opens the section, a card's
     // own id opens it and moves to that card (openSettingsAnchor).
-    var SETTINGS_ANCHORS = ['settings', 'mail-pref', 'assistants-card', 'record-card', 'keys-card', 'members-card',
+    var SETTINGS_ANCHORS = ['settings', 'mail-pref', 'assistants-card', 'details-card', 'record-card', 'keys-card', 'members-card',
       'inbound-card', 'sources-card', 'apple-health-card', 'withings-card', 'artifacts-card', 'data-rights-card'];
     var settingsPending = null;  // an anchor waiting until its card has loaded
     var listPending = false;  // opened from a link to a filtered list (#filter=…)
