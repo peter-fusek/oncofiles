@@ -7060,8 +7060,14 @@ async def api_list_patients(request: Request) -> JSONResponse:
         grants = await sharing.viewer_grants(
             db_inst, email, sub_hash=_get_dashboard_sub_hash(request)
         )
+        # #1217: where the owner also allowed the person's own AI assistant; the
+        # dashboard offers the connection only there
+        ai_grants = grants and await sharing.viewer_grants(
+            db_inst, email, sub_hash=_get_dashboard_sub_hash(request), for_mcp=True
+        )
         shared = [
-            {k: v for k, v in _to_dict(p).items() if k != "caregiver_email"} | {"role": "viewer"}
+            {k: v for k, v in _to_dict(p).items() if k != "caregiver_email"}
+            | {"role": "viewer", "ai_connector": p.patient_id in ai_grants}
             for p in all_patients
             if p.patient_id in grants and p.patient_id not in own_ids
         ]

@@ -774,6 +774,7 @@ async def test_patient_list_shows_shared_group_without_owner_address(sdb, sent):
     assert data["own"] == [] and data["admin"] == []
     assert [p["patient_id"] for p in data["shared"]] == [A]
     assert data["shared"][0]["role"] == "viewer"
+    assert data["shared"][0]["ai_connector"] is False  # off until the owner allows it (#1217)
     assert "caregiver_email" not in data["shared"][0]
     assert OWNER not in resp.body.decode()
 
