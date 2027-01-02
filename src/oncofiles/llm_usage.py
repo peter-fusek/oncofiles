@@ -186,6 +186,26 @@ def record(
         _stats["record_errors"] = _stats.get("record_errors", 0) + 1
 
 
+async def calls_today(db, patient_id: str, callers) -> int:
+    """Calls of these caller codes for one patient this UTC day: the flushed
+    rows plus what is still in memory."""
+    day, codes = _day(), sorted(callers)
+    marks = ",".join("?" * len(codes))
+    async with db.db.execute(
+        "SELECT COALESCE(SUM(call_count), 0) FROM llm_usage_daily "
+        f"WHERE patient_id = ? AND usage_date = ? AND caller_code IN ({marks})",
+        (patient_id, day, *codes),
+    ) as cursor:
+        flushed = int((await cursor.fetchone())[0])
+    with _lock:
+        waiting = sum(
+            row[0]
+            for (d, _model, caller, _lane, pid), row in _counts.items()
+            if d == day and pid == patient_id and caller in codes
+        )
+    return flushed + waiting
+
+
 def _rows(snapshot: dict[_Key, list]) -> list[dict]:
     return [
         {

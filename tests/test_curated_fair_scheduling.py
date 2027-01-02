@@ -372,6 +372,44 @@ async def test_over_budget_patient_is_skipped_until_the_next_utc_day(db, sched, 
     assert BIG in [pid for pid, _ in turns]
 
 
+async def _created_by(db, pid: str, account: str, *, is_admin: int = 0) -> None:
+    await db.db.execute(
+        "INSERT OR IGNORE INTO patients (patient_id, slug, display_name) "
+        "VALUES (?, ?, 'Synthetic')",
+        (pid, "synthetic-" + pid[-4:]),
+    )
+    await db.db.execute(
+        "INSERT INTO patient_consents (patient_id, consent_version, caller_email_hash, is_admin) "
+        "VALUES (?, 'test', ?, ?)",
+        (pid, account, is_admin),
+    )
+    await db.db.commit()
+
+
+async def test_records_of_one_account_share_twice_the_budget_of_one(db):
+    """More records never mean more of the shared model: three records of one
+    account together get two budgets, another account is not touched."""
+    other = "00000000-0000-4000-8000-00000000b004"
+    for pid in (BIG, SMALL, LATE):
+        await _created_by(db, pid, "account-a")
+    await _created_by(db, other, "account-b")
+    today = _at(NOW.replace(hour=1))
+    await _run_row(db, BIG, pages=290, started_at=today)
+    await _run_row(db, SMALL, pages=250, started_at=today)
+    assert await tool.pages_used_today(db, BIG, now=NOW) == 290  # its own is more
+    assert await tool.pages_used_today(db, LATE, now=NOW) == 270  # half of the account's 540
+    tool._inflight_pages[SMALL] = 60  # the account passed twice 300
+    assert await tool.pages_used_today(db, LATE, now=NOW) == 300
+    assert await tool.pages_used_today(db, other, now=NOW) == 0
+
+
+async def test_records_made_by_an_admin_are_no_account(db):
+    for pid in (BIG, SMALL):
+        await _created_by(db, pid, "admin", is_admin=1)
+    await _run_row(db, BIG, pages=900, started_at=_at(NOW.replace(hour=1)))
+    assert await tool.pages_used_today(db, SMALL, now=NOW) == 0
+
+
 async def test_budget_zero_disables_the_check(db, sched, monkeypatch):
     pending, turns, _ = sched
     monkeypatch.setenv("CURATED_DAILY_PAGE_BUDGET", "0")

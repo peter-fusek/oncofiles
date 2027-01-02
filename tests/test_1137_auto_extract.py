@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from oncofiles import auto_extract_loop as ax
-from oncofiles import config, pre_store
+from oncofiles import config, llm_usage, pre_store
 from oncofiles.curated import llm
 from oncofiles.curated import llm_extract_clinical as lx
 from oncofiles.tools import curated as tool
@@ -230,6 +230,103 @@ async def test_the_allowlist_restricts_the_patients(seeded, env, monkeypatch):
     await tool.auto_extract_pass(seeded)
     states = await _states(seeded)
     assert {doc for doc, _ in states} == {DOC_BOB}
+
+
+async def test_over_the_daily_calls_a_patient_waits_and_the_others_run(seeded, env, monkeypatch):
+    """One record with a very long document never takes the shared model for
+    the whole day; its documents are due again the next day, no attempt lost."""
+    monkeypatch.setenv("AUTO_EXTRACT_DAILY_CALLS", "5")
+    llm_usage._reset_for_tests()
+    day = [llm_usage._day()]
+    monkeypatch.setattr(llm_usage, "_day", lambda: day[0])
+
+    def use(n: int) -> None:
+        with llm_usage.patient_scope(PRIMARY_TEST_UUID):
+            for _ in range(n):
+                llm_usage.record(model="mock-model", caller="extract_lab", lane="background")
+
+    use(3)
+    await llm_usage.flush(seeded)  # three in the table, two still in memory
+    use(2)
+    out = await tool.auto_extract_pass(seeded)
+    assert out["deferred_daily_call_budget"] == 1 and ax.summarize(out)["deferred"] == 1
+    assert {doc for doc, _stage in await _states(seeded)} == {DOC_BOB}
+
+    day[0] = "2031-07-01"  # the next day
+    await tool.auto_extract_pass(seeded)
+    assert DOC_LAB in {doc for doc, _stage in await _states(seeded)}
+    llm_usage._reset_for_tests()
+
+
+async def test_a_patient_over_the_calls_never_fills_the_candidate_list(seeded, env, monkeypatch):
+    monkeypatch.setenv("AUTO_EXTRACT_DAILY_CALLS", "1")
+    llm_usage._reset_for_tests()
+    with llm_usage.patient_scope(PRIMARY_TEST_UUID):
+        llm_usage.record(model="mock-model", caller="extract_clinical", lane="background")
+    real = type(seeded).auto_extract_candidates
+
+    async def one_row(self, **kw):
+        return await real(self, **{**kw, "limit": 1})
+
+    monkeypatch.setattr(type(seeded), "auto_extract_candidates", one_row)
+    await tool.auto_extract_pass(seeded)
+    assert {doc for doc, _stage in await _states(seeded)} == {DOC_BOB}
+    llm_usage._reset_for_tests()
+
+
+async def test_the_budget_is_asked_again_before_every_job(seeded, env, monkeypatch):
+    """Every job here spends six calls. Below half of the day a job takes all
+    due documents, past half one, and with the calls used up none starts."""
+    llm_usage._reset_for_tests()
+    await seeded.set_curated_nightly(patient_id=BOB_UUID, enabled=False, updated_by="test")
+    real = tool._auto_job
+    jobs: list[tuple[str, int]] = []
+    spend = 6
+
+    async def spending(db, pid, docs, stage, **kw):
+        jobs.append((stage, len(docs)))
+        out = await real(db, pid, docs, stage, **kw)
+        with llm_usage.patient_scope(pid):
+            for _ in range(spend):
+                llm_usage.record(model="mock-model", caller="extract_lab", lane="background")
+        return out
+
+    monkeypatch.setattr(tool, "_auto_job", spending)
+    monkeypatch.setenv("AUTO_EXTRACT_DAILY_CALLS", str(spend))
+    out = await tool.auto_extract_pass(seeded)
+    ((stage, documents),) = jobs
+    assert stage == "lab" and documents > 1
+    assert out["deferred_daily_call_budget"] == 1
+    assert {stage for _doc, stage in await _states(seeded)} == {"lab"}
+
+    monkeypatch.setenv("AUTO_EXTRACT_DAILY_CALLS", str(spend * 2))
+    await tool.auto_extract_pass(seeded)
+    assert jobs[1:] == [("clinical", 1)]
+    llm_usage._reset_for_tests()
+
+
+async def test_the_daily_calls_are_shared_by_the_records_of_one_account(seeded, env, monkeypatch):
+    for pid in (PRIMARY_TEST_UUID, BOB_UUID):
+        await seeded.db.execute(
+            "INSERT INTO patient_consents (patient_id, consent_version, caller_email_hash, "
+            "is_admin) VALUES (?, 'test', 'account-a', 0)",
+            (pid,),
+        )
+    await seeded.db.commit()
+    llm_usage._reset_for_tests()
+    monkeypatch.setenv("AUTO_EXTRACT_DAILY_CALLS", "4")
+    with llm_usage.patient_scope(PRIMARY_TEST_UUID):
+        for _ in range(8):
+            llm_usage.record(model="mock-model", caller="extract_lab", lane="background")
+    out = await tool.auto_extract_pass(seeded)
+    assert out["deferred_daily_call_budget"] == 2 and await _states(seeded) == {}
+    llm_usage._reset_for_tests()
+
+
+@pytest.mark.parametrize(("raw", "budget"), [("", 1500), ("0", 0), ("80", 80), ("-1", 1500)])
+def test_daily_call_budget_reads_the_env(monkeypatch, raw, budget):
+    monkeypatch.setenv("AUTO_EXTRACT_DAILY_CALLS", raw)
+    assert ax.daily_call_budget() == budget
 
 
 async def test_an_unenrolled_patient_is_never_touched(seeded, env):

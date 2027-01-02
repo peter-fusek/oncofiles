@@ -26,6 +26,9 @@ Everything runs on the LOCAL model (``local_only_task``).
   extracted at once, each holding one LM Studio slot (stores stay on the
   event loop in input order, as ``LLM_EXTRACT_PARALLEL_DOCS``). Raising it
   needs the infra review of the slot budget.
+* ``AUTO_EXTRACT_DAILY_CALLS`` (default 1500, 0 = off): extraction calls of one
+  patient per UTC day, manual jobs included. Over it the patient's documents
+  wait for the next day (``deferred_daily_call_budget``; no attempt counted).
 
 Queue (``tools.curated.auto_extract_pass``): every ``INTERVAL_S`` one pass
 reads the candidates (``db.auto_extract_candidates``: documents with a stage
@@ -79,6 +82,9 @@ BACKOFF_MAX_S = 24 * 3600
 NEW_PATIENT_DAYS = 14  # a patient created this recently is a new user
 PARALLEL_DEFAULT = 1
 PARALLEL_MAX = 3
+DAILY_CALLS_DEFAULT = 1500
+# what counts against it (``curated.llm.CALLERS``)
+EXTRACT_CALLERS = frozenset({"extract_lab", "extract_lab_code", "extract_clinical"})
 STAGES = ("lab", "clinical")  # per patient: the lab job first, then the clinical job
 
 # Stage applicability by document category (``documents.category``).
@@ -124,6 +130,16 @@ def parse_since(raw: str | None) -> str | None:
     if when.tzinfo is None:
         when = when.replace(tzinfo=UTC)
     return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def daily_call_budget() -> int:
+    raw = os.environ.get("AUTO_EXTRACT_DAILY_CALLS", "").strip()
+    if not raw:
+        return DAILY_CALLS_DEFAULT
+    if raw.isdecimal():
+        return int(raw)
+    _warn_once("daily_calls_invalid", "AUTO_EXTRACT_DAILY_CALLS is not a number: default used")
+    return DAILY_CALLS_DEFAULT
 
 
 def settings() -> Settings:

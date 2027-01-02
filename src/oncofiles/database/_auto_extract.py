@@ -38,6 +38,7 @@ class AutoExtractMixin(DatabaseBase):
         clinical_skip_categories,
         max_attempts: int,
         patient_ids=None,
+        without_patient_ids=(),
         limit: int = 500,
     ) -> list[dict]:
         """Curated documents indexed at or after ``since`` (``documents.created_at``,
@@ -84,6 +85,10 @@ class AutoExtractMixin(DatabaseBase):
         if patient_ids is not None:
             pin, pvals = _in(patient_ids)
             sql += f" AND d.patient_id IN {pin}"
+            params += pvals
+        if without_patient_ids:
+            pin, pvals = _in(without_patient_ids)
+            sql += f" AND d.patient_id NOT IN {pin}"
             params += pvals
         sql += " ORDER BY d.id LIMIT ?"
         params += (int(limit),)
