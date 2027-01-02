@@ -160,7 +160,7 @@ from oncofiles.curated.verifier import (
 # 19: a biomarker's specimen that is in neither the evidence nor the method line
 # is dropped from the item (``derived.dropped_fields``), never a reason; the
 # specimen / method codes are the model's (``sample_codes``), no word lists (#1447)
-CLINICAL_VERIFIER_VERSION = 19
+CLINICAL_VERIFIER_VERSION = 20
 
 # answer key -> fields whose (non-empty) value must occur inside the evidence
 TOKEN_FIELDS: dict[str, tuple[str, ...]] = {
@@ -342,10 +342,26 @@ def _month_number(word: str) -> int | None:
     return _MONTHS.get("".join(c for c in plain if not unicodedata.combining(c)))
 
 
+def _month_first(first: str, second: str, year: str) -> bool:
+    """A slash date that can only be read month first ("11/23/2031", an English
+    letter, #1706): the second number is a day above twelve. Four-digit year only."""
+    return len(year) == 4 and 1 <= int(first) <= 12 < int(second) <= 31
+
+
+def prints_month_first(text: str | None) -> bool:
+    return any(_month_first(*m.groups()) for m in _SLASH_DATE.finditer(text or ""))
+
+
 def slash_as_dots(text: str | None) -> str:
-    """``text`` with every day/month/year slash date written with dots
-    ("21/11/2031" → "21.11.2031"), for the printed-date lookups (#1158)."""
-    return _SLASH_DATE.sub(lambda m: f"{m.group(1)}.{m.group(2)}.{m.group(3)}", text or "")
+    """``text`` with every slash date written with dots, day first
+    ("21/11/2031" and "11/21/2031" → "21.11.2031"), for the printed-date
+    lookups (#1158, #1706)."""
+
+    def dotted(m: re.Match) -> str:
+        a, b, y = m.groups()
+        return f"{b}.{a}.{y}" if _month_first(a, b, y) else f"{a}.{b}.{y}"
+
+    return _SLASH_DATE.sub(dotted, text or "")
 
 
 def day_printed(iso: str, text: str) -> bool:
@@ -363,7 +379,9 @@ def parse_any_date(
     '2027' → ('2027', 'year'). Never guesses a day or a year. A slash date with
     a two-digit year ('7/11/31', #1158) is read only when ``page`` prints that
     day with a four-digit year or it is the ``document_date``
-    (``verifier.anchor_two_digit_year``); otherwise unparsed."""
+    (``verifier.anchor_two_digit_year``); otherwise unparsed. A slash date that
+    can only be month first ('11/23/2031') is read so, and on a ``page`` that
+    prints one a date that reads both ways ('5/6/2031') stays unparsed (#1706)."""
     if not printed:
         return None, None
     # #1168: a Roman-numeral month reads as its number ("21.XI.2031", "XI.2031")
@@ -372,7 +390,12 @@ def parse_any_date(
     if full:
         return full, "datetime" if "T" in full else "day"
     if m := _DMY_SLASH.match(printed):
-        d, mo, y = (int(g) for g in m.groups())
+        a, b, year = m.groups()
+        d, mo, y = int(a), int(b), int(year)
+        if _month_first(a, b, year):
+            d, mo = mo, d
+        elif d != mo and max(d, mo) <= 12 and prints_month_first(page):
+            return None, None
         try:
             return date(y, mo, d).isoformat(), "day"
         except ValueError:
