@@ -7274,6 +7274,7 @@ async def _chat_scorecard_job(
     compare_to_label: str | None,
     repeat: int,
     model: str | None,
+    live: bool = False,
 ) -> None:
     """Run every question of ``qset`` through the REAL chat core
     (``chat.core.answer_text``, chat scope, local model) ``repeat`` times.
@@ -7326,8 +7327,9 @@ async def _chat_scorecard_job(
                     llm.scorecard_call_overrides(model=model),
                 ):
                     out = await chat_core.answer_text(
-                        db, patient_id=pid, principal=principal, messages=messages, lang=lang
-                    )
+                        db, patient_id=pid, principal=principal, messages=messages, lang=lang,
+                        **({"live": True} if live else {}),
+                    )  # fmt: skip
                 seconds = time.monotonic() - t0
                 shown = chs.strip_fixed(out.get("text") or "", lang)
                 if shown and not out.get("error"):
@@ -7361,7 +7363,8 @@ async def _chat_scorecard_job(
             "label": label, "partial": stopped, "versions": versions,
             "settings": {"question_set": qset.name, "lang": lang, "repeat": repeat,
                          "model": model or llm.model_for("chat"), "lane": "background",
-                         "overrides": {"model": model} if model else {}},
+                         "overrides": {**({"model": model} if model else {}),
+                                       **({"live": True} if live else {})}},
             "totals": totals, "gate": chs.gate(totals),
             "compared_to": {"row_id": prev["id"], "label": prev_report.get("label"),
                             "finished_at": prev.get("finished_at")} if prev else None,
@@ -7427,6 +7430,7 @@ async def curated_chat_scorecard(
     compare_to_label: str | None = None,
     model: str | None = None,
     repeat: int = 1,
+    live: bool = False,
 ) -> str:
     """DRY RUN chat scorecard (#1025): the quality gate of the chat before
     caregivers get it, and for every later model or prompt change.
@@ -7469,6 +7473,10 @@ async def curated_chat_scorecard(
             LOCAL_LLM_MODEL. Refused unless in the LiteLLM model list.
             Another model is another definition (no delta).
         repeat: runs of the whole set (1-3); 2 measures stability.
+        live: stream the model's answers as the dashboard does with
+            CHAT_LIVE_ANSWER on (#1747), whatever that switch says; adds
+            ``totals.live``: seconds to the first shown sentence, how often the
+            final text kept it, ungrounded tokens shown (must be 0).
     """
     from oncofiles.chat import scorecard as chs
     from oncofiles.curated import llm
@@ -7514,7 +7522,7 @@ async def curated_chat_scorecard(
         "compare_to_label": compare_to_label, "started_at": datetime.now(UTC).isoformat(),
         "repeat": repeat, "question_set": qset.name, "questions": len(qset.questions),
         "skipped": len(qset.skipped), "lane": "background",
-        "overrides": {"model": model} if model else {},
+        "overrides": {**({"model": model} if model else {}), **({"live": True} if live else {})},
     }  # fmt: skip
     with _job_slot(pid, job):
         try:
@@ -7529,7 +7537,7 @@ async def curated_chat_scorecard(
             job["task"] = asyncio.create_task(
                 _chat_scorecard_job(
                     db, pid, qset, row_id=row_id, label=label, compare_to_label=compare_to_label,
-                    repeat=repeat, model=model,
+                    repeat=repeat, model=model, live=bool(live),
                 )
             )  # fmt: skip
         return json.dumps(_public_job(pid), ensure_ascii=False)

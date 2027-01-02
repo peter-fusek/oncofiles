@@ -542,3 +542,34 @@ def test_operator_only_and_dry_kind():
         assert tool.run_active() is False  # a deploy may cut it
     finally:
         tool._reocr_jobs.pop("p")
+
+
+# ── #1747: the answer shown while it is written ──
+
+
+class LiveFake(Fake):
+    """Writes in two pieces when the caller listens."""
+
+    def __call__(self, system, user, *, on_text=None, **kw):
+        text = super().__call__(system, user, **kw)
+        if "posledná hodnota" in user:
+            text += "\nToto je posledný záznam."
+        self.listened = getattr(self, "listened", 0) + (on_text is not None)
+        if on_text is not None:
+            on_text(text[:5])
+            on_text(text)
+        return text
+
+
+@pytest.mark.usefixtures("seeded")
+async def test_the_live_answer_is_measured_only_when_asked(db, admin, monkeypatch):
+    status, fake = await _run(db, monkeypatch, LiveFake())
+    assert fake.listened == 0 and "live" not in status["report"]["totals"]
+
+    status, fake = await _run(db, monkeypatch, LiveFake(), live=True)
+    live = status["report"]["totals"]["live"]
+    assert fake.listened > 0 and live["turns_shown"] >= 1
+    assert live["kept"] == live["turns_shown"] and live["ungrounded"] == 0
+    assert live["first_s_p50"] is not None
+    assert status["report"]["settings"]["overrides"] == {"live": True}
+    assert "posledný záznam" not in json.dumps(status, ensure_ascii=False)  # counts only

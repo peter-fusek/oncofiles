@@ -233,7 +233,11 @@ def short_dates(answer: str, found: set[str]) -> set[str]:
 
 def check(answer: str, sources: Iterable[str]) -> Check:
     """Which numbers and dates of ``answer`` appear in none of ``sources``."""
-    found = pool(sources)
+    return check_in(answer, pool(sources))
+
+
+def check_in(answer: str, found: set[str]) -> Check:
+    """``check`` against a pool that is already built."""
     toks = tokens(answer)
     allowed_short = short_dates(answer, found)
     grounded_numbers = [t for t in toks if t in found and _is_number(t)]
@@ -264,6 +268,17 @@ _LIST_ROW_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
 # A sentence ends at . ! ? followed by space and an upper-case letter or "["
 # ("10. júna 2027" and "6. cyklus" never split; a date is checked again anyway).
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+(?=[A-ZÁÄČĎÉÍĹĽŇÓÔŔŠŤÚÝŽ\[])")
+
+
+def sentence_breaks(line: str) -> Iterable[re.Match]:
+    """The gaps after the finished sentences of a prose line."""
+    return _SENTENCE_SPLIT_RE.finditer(line)
+
+
+def is_list_row(line: str) -> bool:
+    return bool(_LIST_ROW_RE.match(line))
+
+
 _COUNT_RE = re.compile(r"(?<![\w.,])\d+(?![\w]|[.,]\d)")
 
 
