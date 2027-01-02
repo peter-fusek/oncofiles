@@ -260,9 +260,7 @@ async def restore_treatment_event(
     pid = await _resolve_patient_id(patient_slug, ctx)
     if not await db.check_treatment_event_ownership(event_id, pid):
         return json.dumps({"error": "not_found"})
-    over = await write_limits.refusal(
-        db, pid, "treatment_events", adding=0, texts=(restored_by,)
-    )
+    over = await write_limits.refusal(db, pid, "treatment_events", adding=0, texts=(restored_by,))
     if over:
         return json.dumps(over)
     restored = await db.restore_treatment_event(event_id, patient_id=pid, restored_by=restored_by)

@@ -159,7 +159,14 @@ def _fact_view(row: dict | None) -> dict | None:
 
 
 async def _run(
-    ctx, tool: str, fact_id, patient_slug, action, *, human_only=False, machine_only=False,
+    ctx,
+    tool: str,
+    fact_id,
+    patient_slug,
+    action,
+    *,
+    human_only=False,
+    machine_only=False,
     texts: tuple = (),
 ) -> str:
     """Resolve the patient, run ``action(db, pid, agent)``, log the call.
@@ -328,7 +335,13 @@ async def verify_fact(
         return await db.verify_fact(fact_id, patient_id=pid, agent_user=agent, note=note)
 
     return await _run(
-        ctx, "verify_fact", fact_id, patient_slug, action, human_only=True, machine_only=True,
+        ctx,
+        "verify_fact",
+        fact_id,
+        patient_slug,
+        action,
+        human_only=True,
+        machine_only=True,
         texts=(note,),
     )
 
