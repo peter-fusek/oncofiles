@@ -141,6 +141,12 @@ def principal_key(email: str) -> str:
     return "p:" + hashlib.sha256(email.strip().lower().encode()).hexdigest()[:24]
 
 
+def live_answer() -> bool:
+    """``CHAT_LIVE_ANSWER=true`` (runtime env, default off, #1747): the answer
+    is shown sentence by sentence while it is written."""
+    return os.environ.get("CHAT_LIVE_ANSWER", "").strip().lower() == "true"
+
+
 class TurnLimiter:
     """Sliding windows per key: a minute and an hour."""
 
@@ -505,8 +511,9 @@ async def stream(
         # ``lang`` (the UI language) is only the fallback: the core answers in
         # the language of the question and says so in ``done.answer_lang`` (#1020)
         try:
+            live = {"live": True} if live_answer() else {}
             async for ev in core.answer(
-                db, patient_id=patient_id, principal=principal, messages=messages, lang=lang
+                db, patient_id=patient_id, principal=principal, messages=messages, lang=lang, **live
             ):
                 await queue.put(ev)
         finally:

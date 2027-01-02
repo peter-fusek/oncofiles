@@ -45,6 +45,8 @@ def _brief_today(monkeypatch):
     "question",
     [
         "Čo je nové od poslednej návštevy?",
+        "co noveho?",
+        "Čo nové?",
         "Pripravujem sa pred návštevou u lekára, čo mám vedieť?",
         "Čo sa zmenilo od mojej poslednej kontroly?",
         "What is new since my last visit?",

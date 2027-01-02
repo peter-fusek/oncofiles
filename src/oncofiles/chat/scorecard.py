@@ -540,6 +540,23 @@ def card(
         "rows_hidden": _int((done or {}).get("rows_hidden")),
         "tool_trace": trace[:16],
         "expected_document_cited": expected_cited,
+        **_live_card(out.get("partial"), done or {}, [*recorded_texts, q.text, today]),
+    }
+
+
+def _live_card(partial, done: dict, sources: list[str]) -> dict:
+    """#1747: what was shown while the model wrote, counts only, checked again
+    here on its own; empty when nothing was shown."""
+    if not isinstance(partial, str) or not partial:
+        return {}
+    first = done.get("live_first_s")
+    return {
+        "live": {
+            "first_s": first if isinstance(first, int | float) else None,
+            "chars": len(partial),
+            "kept": bool(done.get("live_kept")),
+            "ungrounded": len(grounding.check(partial, sources).ungrounded),
+        }
     }
 
 
@@ -747,12 +764,29 @@ def totals(cards: list[dict], *, repeat: int = 1, lane_peak: dict | None = None)
             "completion_tokens_p50": percentile(completion, 0.5),
             "completion_tokens_p95": percentile(completion, 0.95),
         },
+        **_live_totals(turns),
         "repeat": {
             "repeat": repeat,
             "stable": stable,
             "unstable": unstable,
             "pct_stable": _pct(stable, stable + unstable),
         },
+    }
+
+
+def _live_totals(turns: list[dict]) -> dict:
+    lives = [c["live"] for c in turns if c.get("live")]
+    if not lives:
+        return {}
+    first = [x["first_s"] for x in lives if x["first_s"] is not None]
+    return {
+        "live": {
+            "turns_shown": len(lives),
+            "first_s_p50": percentile(first, 0.5),
+            "first_s_p95": percentile(first, 0.95),
+            "kept": sum(1 for x in lives if x["kept"]),
+            "ungrounded": sum(x["ungrounded"] for x in lives),
+        }
     }
 
 

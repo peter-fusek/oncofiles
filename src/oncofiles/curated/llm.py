@@ -26,7 +26,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from urllib.parse import urlsplit
 
@@ -848,8 +848,16 @@ def chat(
     slot_timeout: float | None = None,
     caller: str | None = None,
     system_role: bool = True,
+    on_text: Callable[[str], None] | None = None,
 ) -> str:
     """One blocking chat completion; returns the answer text.
+
+    ``on_text`` (#1747, the chat only): the request is streamed and the
+    callback gets all the text written so far, reasoning removed, after every
+    piece (in this thread). The return value, ``info``, errors and usage are
+    those of a request without it; a stream that ends without a finish reason
+    is a transport error, never a short answer. Without ``on_text`` the
+    request body is unchanged.
 
     ``lane`` (#1021): ``"background"`` (default, every existing caller) or
     ``"interactive"`` (a person waiting in a chat). The request holds one
@@ -1024,12 +1032,11 @@ def chat(
             waited[0] += time.monotonic() - t_slot
             if info is not None and slot_timeout is not None:
                 info["lane_wait_s"] = round(waited[0], 3)
-            return http.post(
-                f"{config.LOCAL_LLM_BASE_URL}/chat/completions",
-                json=payload,
-                headers=headers,
-                **per_call,
-            )
+            url = f"{config.LOCAL_LLM_BASE_URL}/chat/completions"
+            if on_text is not None:
+                bound_s = timeout or config.LOCAL_LLM_TIMEOUT_S
+                return _post_stream(http, url, payload, headers, per_call, bound_s, on_text)
+            return http.post(url, json=payload, headers=headers, **per_call)
 
     t0 = time.monotonic()
     try:
@@ -1107,6 +1114,59 @@ def chat(
             f"local LLM answer truncated: reasoning used the whole budget ({max_tokens} tokens)"
         )
     return strip_think(content if isinstance(content, str) else json.dumps(content))
+
+
+def _post_stream(http, url, payload, headers, per_call, bound_s, on_text) -> httpx.Response:
+    """Send ``payload`` as a streamed request and return the response an
+    unstreamed one would have given. ``bound_s`` limits the whole answer (httpx
+    limits each read only)."""
+    body = {**payload, "stream": True, "stream_options": {"include_usage": True}}
+    deadline = time.monotonic() + bound_s
+    content: list[str] = []
+    reasoning: list[str] = []
+    usage: dict = {}
+    finish = None
+    with http.stream("POST", url, json=body, headers=headers, **per_call) as resp:
+        kind = resp.headers.get("content-type", "")
+        if resp.status_code != 200 or "json" in kind:  # an error, or a server that does not stream
+            raw = resp.read()
+            return httpx.Response(resp.status_code, headers={"content-type": kind}, content=raw)
+        for line in resp.iter_lines():
+            if time.monotonic() > deadline:
+                raise httpx.ReadTimeout("the streamed answer took too long")
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            try:
+                piece = json.loads(data)
+            except ValueError as exc:
+                raise httpx.RemoteProtocolError("unreadable piece of a streamed answer") from exc
+            if not isinstance(piece, dict):
+                continue
+            if piece.get("error"):
+                err = piece["error"]
+                code = str(err.get("code") if isinstance(err, dict) else "")
+                status = int(code) if re.fullmatch(r"[45]\d\d", code) else 502
+                return httpx.Response(status, json=piece)
+            usage = piece["usage"] if isinstance(piece.get("usage"), dict) else usage
+            for choice in (piece.get("choices") or [])[:1]:
+                finish = choice.get("finish_reason") or finish
+                delta = choice.get("delta") or {}
+                thought = delta.get("reasoning_content") or delta.get("reasoning")
+                if isinstance(thought, str):
+                    reasoning.append(thought)
+                if isinstance(delta.get("content"), str) and delta["content"]:
+                    content.append(delta["content"])
+                    written = "".join(content)
+                    if "<think>" not in written or "</think>" in written:
+                        on_text(strip_think(written))
+    if finish is None:
+        raise httpx.RemoteProtocolError("the streamed answer ended early")
+    message = {"content": "".join(content), "reasoning_content": "".join(reasoning)}
+    choices = [{"message": message, "finish_reason": finish}]
+    return httpx.Response(200, json={"choices": choices, "usage": usage})
 
 
 def _record_usage(resp, payload: dict, caller: str, lane: str, seconds: float) -> None:

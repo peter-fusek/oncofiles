@@ -1612,6 +1612,9 @@
      *  stays plain text. Built with createElement + textContent only. */
     var CHAT_DOC_REF = /\[doc\s*#?\s*(\d{1,12})([^\]\n]{0,80})\]/gi;
 
+    // while the answer is being written its links are not known yet: left out
+    var CHAT_DOC_REF_LIVE = /\s*\[doc\s*#?\s*\d{1,12}[^\]\n]{0,80}\]/gi;
+
     function chatTextWithRefs(parent, text, known) {
       var s = String(text);
       var hits = [];
@@ -1882,6 +1885,7 @@
       chatAbort = ac;
       setChatRunning(true);
       var raw = '';
+      var shownLive = '';
       var citations = [];
       var answerDocIds = [];  // #1051: tool-result ids the answer may link inline
       var disclaimer = '';
@@ -1923,9 +1927,17 @@
             noteChatProgress(ev.type, d);  // every line proves the turn is alive
             if (ev.type === 'status' || ev.type === 'heartbeat') {
               // shown under the pending answer (renderChatProgress)
+            } else if (ev.type === 'partial') {
+              // #1747: checked sentences while the model writes; the final
+              // text (delta) replaces them, usually with the same words
+              shownLive += String(d.text || '');
+              answer.body.setAttribute('aria-busy', 'true');  // read aloud once, when complete
+              renderChatAnswer(answer.body, shownLive.replace(CHAT_DOC_REF_LIVE, ''), null);
+              var liveLog = document.getElementById('chat-log');
+              if (liveLog) liveLog.scrollTop = liveLog.scrollHeight;
             } else if (ev.type === 'delta') {
               raw += String(d.text || '');
-              answer.body.textContent = raw;
+              if (!shownLive) answer.body.textContent = raw;
               var log = document.getElementById('chat-log');
               if (log) log.scrollTop = log.scrollHeight;
             } else if (ev.type === 'citation') {
@@ -1958,6 +1970,7 @@
           if (chatAbort === ac) chatAbort = null;
           setChatRunning(false);
           answer.msg.classList.remove('is-streaming');
+          answer.body.removeAttribute('aria-busy');
           answer.msg.classList.add('is-stopped');
           var note = document.createElement('p');
           note.className = 'chat-stopped';
@@ -1985,6 +1998,7 @@
       }
       if (forPatient !== currentPatientId) return;  // switched patient: the log was reset
       answer.msg.classList.remove('is-streaming');
+      answer.body.removeAttribute('aria-busy');
       if (errorCode) {
         chatTurns.pop();
         chatError(answer, errorCode);

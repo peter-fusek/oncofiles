@@ -363,7 +363,7 @@ def exercise_route(question: str) -> Route:
 _VISIT_BRIEF = re.compile(
     r"\b(?:od\s+(?:mojej\s+|tej\s+|nasej\s+)?(?:poslednej|minulej|predchadzajucej)\s+"
     r"(?:navstev\w*|kontrol\w*|vizit\w*)|pred\s+(?:navstevou|kontrolou|vizitou)\s*(?:u|na|v)?"
-    r"|co\s+je\s+(?:nove|noveho)|co\s+sa\s+zmenilo|"
+    r"|co\s+je\s+(?:nove|noveho)|co\s+noveho\b|^\W*co\s+nove\W*$|co\s+sa\s+zmenilo|"
     r"(?:since|before)\s+(?:my|the|our)?\s*(?:last|next|previous)?\s*"
     r"(?:visit|appointment|check-?up)|what(?:'s|\s+is)\s+new|what\s+changed|visit\s+brief)"
 )

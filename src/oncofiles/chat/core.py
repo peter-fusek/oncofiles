@@ -79,6 +79,7 @@ import random
 import re
 import time
 from collections.abc import AsyncIterator, Callable
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta
 
@@ -87,6 +88,7 @@ from oncofiles.chat import clock, dates, grounding, language, prompts, router
 from oncofiles.chat import monitor as chat_monitor
 from oncofiles.chat import tools as chat_tools
 from oncofiles.chat import trace as turn_trace
+from oncofiles.chat.live import LiveAnswer
 from oncofiles.chat.scope import chat_scope
 from oncofiles.curated import llm
 
@@ -224,6 +226,11 @@ class Stats:
     # document list; ``rows_hidden`` = rows of the tool result it did not see
     list_trimmed: bool = False
     rows_hidden: int = 0
+    # #1747, all zero without ``live``: seconds to the first shown sentence, the
+    # length shown while writing, and whether the final text starts with it
+    live_first_s: float | None = None
+    live_chars: int = 0
+    live_kept: bool = False
 
 
 def _today() -> str:
@@ -330,9 +337,13 @@ def answer_language(question: str, fallback: str) -> tuple[str, str | None]:
 
 
 async def answer(
-    db, *, patient_id: str, principal: str, messages: list[dict], lang: str
+    db, *, patient_id: str, principal: str, messages: list[dict], lang: str, live: bool = False
 ) -> AsyncIterator[ChatEvent]:
     """Stream the answer to the last user message (see the module docstring).
+
+    ``live`` (#1747): also send ``partial`` events while the model writes, the
+    checked sentences to append (``chat.live``). The first ``delta`` starts the
+    final text and replaces them.
 
     ``lang`` (the UI or adapter language) is only the fallback for a question
     whose language ``language.detect`` cannot tell."""
@@ -369,7 +380,16 @@ async def answer(
         _running_patients.add(patient_id)
     queue: asyncio.Queue[ChatEvent | None] = asyncio.Queue()
     task = asyncio.create_task(
-        _turn(db, patient_id, principal, clean, answer_lang, detected, queue.put_nowait)
+        _turn(
+            db,
+            patient_id,
+            principal,
+            clean,
+            answer_lang,
+            detected,
+            queue.put_nowait,
+            **({"live": True} if live else {}),
+        )
     )
     ended = False
     try:
@@ -393,15 +413,19 @@ async def answer(
 
 
 async def answer_text(
-    db, *, patient_id: str, principal: str, messages: list[dict], lang: str
+    db, *, patient_id: str, principal: str, messages: list[dict], lang: str, live: bool = False
 ) -> dict:
-    """The whole turn as one dict: text, citations, statuses, done, error."""
+    """The whole turn as one dict: text, citations, statuses, done, error, and
+    with ``live`` (the scorecard) also ``partial``, the text shown while the
+    model was writing."""
     out: dict = {"text": "", "citations": [], "statuses": [], "done": None, "error": None}
     async for ev in answer(
-        db, patient_id=patient_id, principal=principal, messages=messages, lang=lang
+        db, patient_id=patient_id, principal=principal, messages=messages, lang=lang, live=live
     ):
         if ev.type == "delta":
             out["text"] += ev.data["text"]
+        elif ev.type == "partial":
+            out["partial"] = out.get("partial", "") + ev.data["text"]
         elif ev.type == "citation":
             out["citations"].append(ev.data)
         elif ev.type == "status":
@@ -489,12 +513,42 @@ def lane_limits() -> tuple[float, float]:
     return INTERACTIVE_LANE_WAIT_S, CALL_TIMEOUT_S
 
 
+# #1747: when the running turn shows its answer while it is written, its start
+# time, and the text shown so far (set in the turn's own task)
+_LIVE_SINCE: ContextVar[float | None] = ContextVar("chat_live_since", default=None)
+_LIVE_TEXT: ContextVar[str] = ContextVar("chat_live_text", default="")
+
+
+def _live_answer(
+    emit, stats: Stats, results, question: str, today: str, extra=(), *, as_json: bool = False
+) -> LiveAnswer | None:
+    """The live part of the next model call, or None: not asked for, or no
+    fetched row could be cited (then there will be no answer either)."""
+    since = _LIVE_SINCE.get()
+    if since is None or not chat_tools.citation_candidates(results):
+        return None
+
+    def send(text: str) -> None:
+        if not stats.live_chars:
+            stats.live_first_s = round(time.monotonic() - since, 2)
+            emit(ChatEvent("status", {"status": "writing"}))
+        stats.live_chars += len(text)
+        emit(ChatEvent("partial", {"text": text}))
+
+    def cited(text: str) -> bool:
+        return bool(_citations(text, results) or _fallback_citations(text, results, stats.route))
+
+    sources = [r.text for r in results] + [question, today, *extra]
+    return LiveAnswer(send, sources, cited, as_json=as_json)
+
+
 def _call_llm(
     system: str,
     user: str,
     info: dict,
     max_tokens: int = ROUTER_ANSWER_BUDGET,
     limits: tuple[float, float] | None = None,
+    on_text: Callable[[str], None] | None = None,
 ) -> str:
     """The one place the chat hands content to the local model (thinking off).
 
@@ -515,6 +569,7 @@ def _call_llm(
         info=info,
         lane="interactive",  # #1021/#1023: a person is waiting for this answer
         slot_timeout=slot_wait,
+        **({"on_text": on_text} if on_text is not None else {}),
         **llm.sampling_profile("qwen_non_thinking"),
     )
 
@@ -604,6 +659,7 @@ async def _model_call(
     max_tokens: int,
     purpose: str = "answer",
     limits: tuple[float, float] | None = None,
+    live: LiveAnswer | None = None,
 ) -> tuple[str, bool]:
     """(text, truncated). A cut reply (``finish_reason=length``, or the
     answer error ``llm.chat`` raises when reasoning used the whole budget) is
@@ -613,8 +669,13 @@ async def _model_call(
     stats.model_calls += 1
     info: dict = {}
     t0 = time.monotonic()
+    args: list = [system, user, info, max_tokens, limits]
+    if live is not None:
+        loop = asyncio.get_running_loop()
+        # the model call runs in a worker thread, the check and the events here
+        args.append(lambda written: loop.call_soon_threadsafe(live.feed, written))
     try:
-        text = await asyncio.to_thread(_call_llm, system, user, info, max_tokens, limits)
+        text = await asyncio.to_thread(_call_llm, *args)
     except llm.LocalLLMAnswerError as exc:
         _lane_counts(stats, info)
         _count_tokens(stats, info)
@@ -643,7 +704,12 @@ async def _model_call(
         # the arbiter slot was released when the refused call returned; the
         # retry takes a new one through the arbiter
         await asyncio.sleep(delay)
-        return await _model_call(system, user, stats, max_tokens, f"{purpose}:refusal_retry", left)
+        return await _model_call(
+            system, user, stats, max_tokens, f"{purpose}:refusal_retry", left, live
+        )
+    finally:
+        if live is not None:
+            _LIVE_TEXT.set(live.shown)
     _lane_counts(stats, info)
     _count_tokens(stats, info)
     reason = info.get("finish_reason")
@@ -663,11 +729,19 @@ async def _model(
 
 
 async def _model_retry_short(
-    system: str, user: str, stats: Stats, max_tokens: int, note: str, purpose: str = "answer"
+    system: str,
+    user: str,
+    stats: Stats,
+    max_tokens: int,
+    note: str,
+    purpose: str = "answer",
+    live: LiveAnswer | None = None,
 ) -> str:
     """One call; a cut reply is asked ONCE more with ``note`` (answer in at
     most ``prompts.SHORT_ANSWER_WORDS`` words) before the safe path."""
-    text, truncated = await _model_call(system, user, stats, max_tokens, purpose)
+    text, truncated = await _model_call(system, user, stats, max_tokens, purpose, live=live)
+    if live is not None:
+        live.close()
     if truncated and not stats.retried_short:
         stats.retried_short = True
         text, _ = await _model_call(
@@ -848,7 +922,13 @@ async def _router_path(db, frame, plan, question, history, today, stats, emit, a
     budget = answer_budget(question, ROUTER_ANSWER_BUDGET)
     emit(ChatEvent("status", {"status": "writing"}))
     text = await _model_retry_short(
-        system, user, stats, budget, prompts.SHORT_RETRY_NOTE, "router_answer"
+        system,
+        user,
+        stats,
+        budget,
+        prompts.SHORT_RETRY_NOTE,
+        "router_answer",
+        _live_answer(emit, stats, results, question, today, extra_sources),
     )
 
     async def regenerate(bad: list[str]) -> str:
@@ -994,6 +1074,7 @@ async def _json_path(db, frame, question, history, today, stats, emit, answer_la
             budget,
             prompts.SHORT_RETRY_JSON_NOTE,
             "json_step",
+            _live_answer(emit, stats, results, question, today, as_json=True),
         )
         action = _parse_action(raw)
         turn_trace.record(
@@ -1661,12 +1742,20 @@ async def _store_trace(
 
 
 async def _turn(
-    db, pid, principal, messages, lang, detected, emit: Callable[[ChatEvent | None], None]
+    db,
+    pid,
+    principal,
+    messages,
+    lang,
+    detected,
+    emit: Callable[[ChatEvent | None], None],
+    live: bool = False,
 ):
     """One turn. ``lang`` = the language to answer in; ``detected`` = the
     question's detected language or None (the router only takes SK/EN)."""
     t0 = time.monotonic()
     stats = Stats()
+    _LIVE_SINCE.set(t0 if live else None)  # this task only
     phrase_lang = language.phrase_lang(lang)
     error_code: str | None = None
     # #1049: the owner-only trace (CHAT_TRACE_MODE=owner); never for the
@@ -1756,6 +1845,8 @@ async def _turn(
                         )
                         shown = _not_found_text(results, lang, doc_days)
                 doc_ids = linkable_ids(shown, results, citations, doc_days)
+            if stats.live_chars:
+                stats.live_kept = shown[: stats.live_chars].rstrip() == _LIVE_TEXT.get().rstrip()
             emit(ChatEvent("delta", {"text": shown}))
             if stats.result == "answered" and stats.rows_hidden:
                 # #1063: the count of the rows the model did not see, from the
