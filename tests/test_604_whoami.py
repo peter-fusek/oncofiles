@@ -179,22 +179,6 @@ async def test_whoami_oauth_unknown_email_sees_nothing(pdb):
     assert NO_PATIENT_ACCESS_SENTINEL not in raw
 
 
-async def test_whoami_patient_bearer(pdb):
-    token = await pdb.create_patient_token(OWN_UUID, label="test")
-    provider = PersistentOAuthProvider(db=pdb, bearer_token=STATIC_TOKEN)
-    await _verify(provider, token)
-
-    data, raw = await _whoami(pdb)
-    assert data["auth_method"] == "patient_bearer"
-    assert data["email"] is None
-    assert data["is_admin"] is False
-    assert data["bound_patient"] == {"slug": OWN_SLUG, "name": OWN_NAME}
-    # an onco_ patient token owns no record (#1560): no record_ref
-    assert data["patients"] == [{"slug": OWN_SLUG, "name": OWN_NAME}]
-    assert FOREIGN_SLUG not in raw
-    _no_phi(raw)
-
-
 async def test_whoami_static_bearer(pdb):
     provider = PersistentOAuthProvider(db=pdb, bearer_token=STATIC_TOKEN)
     await _verify(provider, STATIC_TOKEN)

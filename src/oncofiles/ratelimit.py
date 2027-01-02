@@ -65,7 +65,7 @@ before any auth or DB work:
   first request, also right after a restart or a token refresh, and keyed by
   the hash of the whole token.
 * ``patient`` / other bearers — tokens that can only be verified against the
-  DB (``onco_*``, builder keys) start untrusted and are counted by client
+  DB (builder keys) start untrusted and are counted by client
   address; once a ``/mcp`` response for that exact token comes back 2xx
   (``/mcp`` always requires auth), the token is remembered as trusted
   (LRU-bounded set) and gets a bucket of its own, keyed by the hash of the

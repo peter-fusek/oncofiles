@@ -87,9 +87,6 @@ def _assert_local_database(environ: Mapping[str, str] | None = None) -> None:
 # Global sync semaphore — limits concurrent sync operations (GDrive + Gmail + Calendar)
 _sync_semaphore = asyncio.Semaphore(1)  # serialize all patient-touching jobs (single DB connection)
 
-# In-memory share codes: {code: {patient_id, bearer_token, patient_name, created_at}}
-_share_codes: dict[str, dict] = {}
-
 # Rate limiter: {endpoint_key: [timestamp, ...]}
 _rate_limits: dict[str, list[float]] = {}
 # Security review 2026-12-15: patients one non-admin account may create
@@ -98,10 +95,7 @@ MAX_PATIENTS_PER_ACCOUNT = 5
 MAX_PATIENTS_PER_ACCOUNT_DAY = 3
 _RATE_WINDOW = 60  # 1 minute window
 _RATE_LIMITS = {
-    "share-link": 5,  # max 5 share codes per minute
-    "patient-tokens": 10,  # max 10 token creations per minute
     "patients": 5,  # max 5 patient creations per minute
-    "share-redeem": 20,  # max 20 redemption attempts per minute (brute-force protection)
     "dashboard-verify": 10,  # max 10 Google sign-in attempts per minute
     "dashboard-logout": 30,  # max 30 logouts per minute (#510)
     "health-facts-step-up": 20,  # #1562: nonces for confirmation-card decisions
@@ -7537,8 +7531,8 @@ async def api_create_patient(request: Request) -> JSONResponse:
 
     ``patient_type`` (oncology | general, default oncology) and the optional
     ``date_of_birth`` (ISO date, not in the future) are validated and stored
-    in the patient context at creation (#824). No bearer token is minted
-    here: a token is created only on request via ``/api/patient-tokens``.
+    in the patient context at creation (#824). No access key is created here:
+    the caregiver makes one in "Apps and keys" (``/api/builder-keys/create``).
     """
     from oncofiles.models import Patient
 
@@ -7691,9 +7685,8 @@ async def api_create_patient(request: Request) -> JSONResponse:
                     status_code=429,
                     headers={"Retry-After": "3600"},
                 )
-        # No bearer token is minted here (#824): tokens are opt-in via
-        # /api/patient-tokens. NB: `created.patient_id` is the UUID; the
-        # request-body `patient_id` is the slug.
+        # No access key is created here (#824). NB: `created.patient_id` is the
+        # UUID; the request-body `patient_id` is the slug.
         #
         # Patient type and birth date go into the patient context, the single
         # source for both (`patients.profile` is a legacy, unused column).
@@ -7820,53 +7813,6 @@ async def api_update_patient(request: Request) -> JSONResponse:
         )
     except Exception:
         logger.exception("API update-patient error")
-        return JSONResponse({"error": "internal error"}, status_code=500)
-
-
-@mcp.custom_route("/api/patient-tokens", methods=["POST"])
-async def api_create_patient_token(request: Request) -> JSONResponse:
-    """Generate a new bearer token for a patient. Requires bearer or dashboard session auth.
-
-    Body: {patient_id, label?}
-    Returns the plaintext token (shown once).
-    """
-    err = _check_dashboard_auth(request)
-    if err:
-        return err
-    rate_err = _check_rate_limit("patient-tokens", request=request)
-    if rate_err:
-        return rate_err
-    try:
-        db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
-        body = await request.json()
-        raw_patient_id = body.get("patient_id", "").strip()
-        if not raw_patient_id:
-            return JSONResponse({"error": "patient_id required"}, status_code=400)
-        # Token rows key on the patient UUID: resolve a slug first (#824), so a
-        # slug can never reach create_patient_token (an unknown value → 404).
-        patient_id, acl_err = await _dashboard_body_patient(request, db_inst, raw_patient_id)
-        # #489 Part B: ACL gate — body-supplied patient_id must belong to caller.
-        # Without this, any session-authenticated user could mint bearer tokens
-        # for any patient (cross-patient privilege escalation; mirror of Felix's
-        # oncoteam#438 Bug 3).
-        if acl_err is not None:
-            return acl_err
-        patient = await db_inst.get_patient(patient_id)
-        if not patient:
-            return JSONResponse({"error": f"Patient '{patient_id}' not found"}, status_code=404)
-        label = body.get("label", "")
-        token = await db_inst.create_patient_token(patient_id, label=label)
-        return JSONResponse(
-            {
-                "patient_id": patient_id,
-                "bearer_token": token,
-                "label": label,
-                "warning": "Save this token — it will not be shown again.",
-            },
-            status_code=201,
-        )
-    except Exception:
-        logger.exception("API create-patient-token error")
         return JSONResponse({"error": "internal error"}, status_code=500)
 
 
@@ -8979,9 +8925,9 @@ def _builder_keys_response(result: dict) -> JSONResponse:
 
 @mcp.custom_route("/api/builder-keys", methods=["GET"])
 async def api_builder_keys(request: Request) -> JSONResponse:
-    """The patient's builder keys and legacy ``onco_*`` tokens (#1386); never a
-    key or a hash. Owner only (the #867 ACL, then the #921 write refusal:
-    an admin's read-only view and the operator bearer get 403 ``read_only``).
+    """The patient's builder keys (#1386); never a key or a hash. Owner only
+    (the #867 ACL, then the #921 write refusal: an admin's read-only view and
+    the operator bearer get 403 ``read_only``).
     """
     if _builder_keys_hidden(request):
         from oncofiles.hidden_routes import unknown_path
@@ -9001,7 +8947,6 @@ async def api_builder_keys(request: Request) -> JSONResponse:
 
     try:
         keys = await builder_keys.list_keys(db_inst, patient_id)
-        legacy = await builder_keys.list_legacy(db_inst, patient_id)
     except Exception:
         logger.exception("API builder-keys error")
         return JSONResponse({"error": "internal error"}, status_code=500)
@@ -9010,7 +8955,6 @@ async def api_builder_keys(request: Request) -> JSONResponse:
             "enabled": True,
             "available": builder_keys.available(),
             "keys": keys,
-            "legacy_tokens": legacy,
             "scopes": list(builder_keys.SCOPES),
             "expiry_days": list(builder_keys.EXPIRY_DAYS),
             "default_expiry_days": builder_keys.DEFAULT_EXPIRY_DAYS,
@@ -9078,36 +9022,6 @@ async def api_builder_keys_revoke(request: Request) -> JSONResponse:
         )
     except Exception:
         logger.exception("API builder-keys revoke error")
-        return JSONResponse({"error": "internal error"}, status_code=500)
-    return _builder_keys_response(result)
-
-
-@mcp.custom_route("/api/builder-keys/revoke-legacy", methods=["POST"])
-async def api_builder_keys_revoke_legacy(request: Request) -> JSONResponse:
-    """Revoke one legacy ``onco_*`` token of the patient (#1386; soft,
-    ``is_active = 0``). Owner only. Body ``{patient_id, token_id}``."""
-    if _builder_keys_hidden(request):
-        from oncofiles.hidden_routes import unknown_path
-
-        raise unknown_path()
-    err = _check_dashboard_auth(request)
-    if err:
-        return err
-    target = await _members_write_target(request)
-    if isinstance(target, JSONResponse):
-        return target
-    db_inst, patient, body = target
-    from oncofiles import builder_keys
-
-    try:
-        result = await builder_keys.revoke_legacy(
-            db_inst,
-            patient=patient,
-            owner_email=_get_dashboard_email(request),
-            token_id=body.get("token_id"),
-        )
-    except Exception:
-        logger.exception("API builder-keys revoke-legacy error")
         return JSONResponse({"error": "internal error"}, status_code=500)
     return _builder_keys_response(result)
 
@@ -12554,117 +12468,6 @@ async def api_admin_reread_candidates(request: Request) -> JSONResponse:
     except Exception:
         logger.exception("API admin reread-candidates error")
         return JSONResponse({"error": "internal error"}, status_code=500)
-
-
-_SHARE_CODE_EXPIRY = 600  # 10 minutes
-
-
-@mcp.custom_route("/api/share-link", methods=["POST"])
-async def api_create_share_link(request: Request) -> JSONResponse:
-    """Generate a one-time setup code for sharing MCP connection info.
-
-    Body: {patient_id}
-    Returns: {code, expires_in}
-    """
-    err = _check_dashboard_auth(request)
-    if err:
-        return err
-    rate_err = _check_rate_limit("share-link", request=request)
-    if rate_err:
-        return rate_err
-
-    try:
-        body = await request.json()
-        raw_patient_id = body.get("patient_id", "").strip().lower()
-        if not raw_patient_id:
-            return JSONResponse({"error": "patient_id required"}, status_code=400)
-
-        db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
-        # Token rows key on the patient UUID: resolve a slug first (#824), so a
-        # slug can never reach create_patient_token (an unknown value → 404).
-        patient_id, acl_err = await _dashboard_body_patient(request, db_inst, raw_patient_id)
-
-        # #489 Part B: ACL gate — share-link creation mints cross-session access.
-        # Body-supplied patient_id must belong to caller (or caller is admin).
-        if acl_err is not None:
-            return acl_err
-
-        patient = await db_inst.get_patient(patient_id)
-        if not patient:
-            return JSONResponse(
-                {"error": f"Patient '{patient_id}' not found"},
-                status_code=404,
-            )
-
-        # No pre-existing token is required (#824: patient creation no longer
-        # mints one). Asking for a share code is the explicit user action.
-        # Generate a fresh token so we can share the plaintext
-        bearer_token = await db_inst.create_patient_token(patient_id, label="share-link")
-
-        # Generate 6-char uppercase code
-        import secrets
-
-        code = secrets.token_hex(8).upper()  # 16 hex chars
-
-        # Purge expired codes
-        now = time.time()
-        expired = [k for k, v in _share_codes.items() if now - v["created_at"] > _SHARE_CODE_EXPIRY]
-        for k in expired:
-            del _share_codes[k]
-
-        _share_codes[code] = {
-            "patient_id": patient_id,
-            "bearer_token": bearer_token,
-            "patient_name": patient.display_name,
-            "created_at": now,
-        }
-
-        return JSONResponse(
-            {
-                "code": code,
-                "expires_in": _SHARE_CODE_EXPIRY,
-            }
-        )
-    except Exception:
-        logger.exception("API share-link create error")
-        return JSONResponse({"error": "internal error"}, status_code=500)
-
-
-@mcp.custom_route("/api/share-link/{code}", methods=["GET"])
-async def api_redeem_share_link(request: Request) -> JSONResponse:
-    """Redeem a one-time setup code. Public (no auth). Returns connection info."""
-    rate_err = _check_rate_limit("share-redeem", request=request)
-    if rate_err:
-        return rate_err
-    code = request.path_params.get("code", "").upper()
-    if not code or code not in _share_codes:
-        return JSONResponse({"error": "Invalid or expired setup code."}, status_code=404)
-
-    entry = _share_codes[code]
-    if time.time() - entry["created_at"] > _SHARE_CODE_EXPIRY:
-        del _share_codes[code]
-        return JSONResponse({"error": "Setup code has expired."}, status_code=410)
-
-    # One-time use: delete after redemption
-    del _share_codes[code]
-
-    from oncofiles.connect_guide import share_instructions
-
-    # The connector address of the site asked (#1390, #1310: same server)
-    from oncofiles.sk_connector import host_is_sk
-
-    host_sk = host_is_sk(request.headers.get("host", ""))
-    mcp_url = "https://zdravomat.sk/mcp" if host_sk else "https://oncofiles.com/mcp"
-
-    return JSONResponse(
-        {
-            "patient_name": entry["patient_name"],
-            "mcp_url": mcp_url,
-            "bearer_token": entry["bearer_token"],
-            # #1172: the same guide text as the dashboard modal (connect_guide)
-            "instructions": share_instructions(mcp_url, entry["bearer_token"]),
-        }
-    )
 
 
 @mcp.custom_route("/oauth/authorize/{service}", methods=["GET"])

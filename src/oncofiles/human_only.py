@@ -1,7 +1,7 @@
 """What an AI agent may never complete: ``HUMAN_ONLY`` (#1392, epic #1386).
 
 Some actions change who can reach a patient's records, or remove them. An
-agent (Claude, ChatGPT, a script with a patient token) may never complete
+agent (Claude, ChatGPT, a script with an app key) may never complete
 them over MCP. A person does them in the dashboard, or the maintainer does
 them on the person's request. This module is the ONE list; the builder docs
 (``builders_docs``) and the generated tool reference (``mcp_reference``)
@@ -53,19 +53,20 @@ class HumanOnlyAction:
 HUMAN_ONLY: tuple[HumanOnlyAction, ...] = (
     HumanOnlyAction(
         "create_access_token",
-        "Create an access token for a client without sign-in",
-        "Vytvoriť prístupový token pre klienta bez prihlásenia",
+        "Create an app key for a client without sign-in",
+        "Vytvoriť kľúč aplikácie pre klienta bez prihlásenia",
         DASHBOARD,
-        routes=("POST /api/patient-tokens",),
-        completers=(".create_patient_token",),
+        routes=("POST /api/builder-keys/create",),
+        completers=("oncofiles.builder_keys.create", ".insert_builder_key"),
     ),
     HumanOnlyAction(
         "revoke_access_token",
-        "Revoke an access token",
-        "Zrušiť prístupový token",
-        ON_REQUEST,
+        "Revoke an app key",
+        "Zrušiť kľúč aplikácie",
+        DASHBOARD,
+        routes=("POST /api/builder-keys/revoke",),
         operator_tools=("revoke_patient_tokens",),
-        completers=(".revoke_patient_tokens",),
+        completers=("oncofiles.builder_keys.revoke", ".revoke_patient_tokens"),
     ),
     HumanOnlyAction(
         "device_import_key",

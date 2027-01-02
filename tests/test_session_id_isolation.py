@@ -2,7 +2,7 @@
 
 The server runs stateless (``stateless_http=True``): the patient of a call comes
 from the caller's own credential on every request, never from a session id a
-client sends. Two patient bearer tokens bound to two different patients share
+client sends. Two app keys (read-only) bound to two different patients share
 one session id header; each call of a patient-scoped read tool (``whoami``,
 ``list_documents``) must answer with that caller's patient and documents only,
 also when the calls interleave and run concurrently. The real streamable-http
@@ -23,11 +23,13 @@ from datetime import date
 import httpx
 import pytest
 
+from oncofiles import builder_keys
 from oncofiles.database import Database
 from oncofiles.models import Patient
 from tests.helpers import PRIMARY_TEST_UUID, make_doc
 
 OPERATOR_TOKEN = "synthetic-operator-token-session"
+OWNER = "owner-session@example.test"
 OTHER_UUID = "00000000-0000-4000-8000-00000000f00d"
 _ACCEPT = {"Accept": "application/json, text/event-stream"}
 
@@ -74,8 +76,21 @@ async def live_server(db: Database, monkeypatch):
         sock.close()
 
 
+async def _app_key(db: Database, pid: str) -> str:
+    patient = (await db.get_patient(pid)).model_copy(update={"caregiver_email": OWNER})
+    await db.db.execute(
+        "UPDATE patients SET caregiver_email = ? WHERE patient_id = ?", (OWNER, pid)
+    )
+    await db.db.commit()
+    res = await builder_keys.create(db, patient=patient, owner_email=OWNER)
+    assert res["ok"], res
+    return res["key"]
+
+
 @pytest.fixture
-async def two_patients(db: Database) -> dict:
+async def two_patients(db: Database, monkeypatch) -> dict:
+    monkeypatch.setenv("BUILDER_KEYS_ENABLED", "true")
+    monkeypatch.setenv("BUILDER_KEY_SECRET", "synthetic-session-isolation-key")
     await db.insert_patient(
         Patient(patient_id=OTHER_UUID, slug="other-session", display_name="Other Session")
     )
@@ -99,12 +114,12 @@ async def two_patients(db: Database) -> dict:
     )
     return {
         "a": {
-            "token": await db.create_patient_token(PRIMARY_TEST_UUID, label="session-a"),
+            "token": await _app_key(db, PRIMARY_TEST_UUID),
             "slug": (await db.get_patient(PRIMARY_TEST_UUID)).slug,
             "doc": mine.id,
         },
         "b": {
-            "token": await db.create_patient_token(OTHER_UUID, label="session-b"),
+            "token": await _app_key(db, OTHER_UUID),
             "slug": "other-session",
             "doc": theirs.id,
         },

@@ -26,7 +26,7 @@ from oncofiles.persistent_oauth import (
     _verified_builder_key,
     _verified_patient_id,
 )
-from tests.helpers import PRIMARY_TEST_UUID
+from tests.helpers import PRIMARY_TEST_UUID, insert_retired_token, retired_token_active
 from tests.test_tool_surface import OPERATOR_TOKEN, _client, live_server  # noqa: F401
 
 OWNER = "owner-keys@example.test"
@@ -172,11 +172,6 @@ async def test_gmail_variant_of_the_creator_still_counts(kdb):
         kdb, patient=await kdb.get_patient(A), owner_email="kamilinvented@gmail.com"
     )
     assert await builder_keys.authenticate(kdb, res["key"]) is not None
-
-
-async def test_a_legacy_resolver_never_resolves_a_builder_key(kdb):
-    res = await _create(kdb)
-    assert await kdb.resolve_patient_from_token(res["key"]) is None
 
 
 async def test_pinned_secret_keeps_keys_across_a_holding_secret_rotation(kdb, monkeypatch):
@@ -461,8 +456,8 @@ def _caller(email, *, admin=False):
         yield
 
 
-async def test_owner_creates_lists_and_revokes_keys_and_legacy_tokens(kdb):
-    legacy = await kdb.create_patient_token(A, label="old script")
+async def test_owner_creates_lists_and_revokes_keys(kdb):
+    retired = await insert_retired_token(kdb, A, label="old script")
     with _caller(OWNER):
         resp = await server.api_builder_keys_create(
             _request(kdb, body={"patient_id": "keys-a", "expiry_days": 30, "label": "cron"})
@@ -478,9 +473,7 @@ async def test_owner_creates_lists_and_revokes_keys_and_legacy_tokens(kdb):
         assert [(k["label"], k["status"], k["scope"]) for k in listing["keys"]] == [
             ("cron", "active", "read")
         ]
-        assert [(t["label"], t["status"]) for t in listing["legacy_tokens"]] == [
-            ("old script", "active")
-        ]
+        assert "old script" not in json.dumps(listing)  # a retired onco_ row
         assert data["key"] not in json.dumps(listing)
         assert "token_hash" not in json.dumps(listing)
         assert "created_by_hash" not in json.dumps(listing)
@@ -489,15 +482,9 @@ async def test_owner_creates_lists_and_revokes_keys_and_legacy_tokens(kdb):
             _request(kdb, body={"patient_id": "keys-a", "key_id": data["key_id"]})
         )
         assert rev.status_code == 200
-        token_id = listing["legacy_tokens"][0]["id"]
-        rev_legacy = await server.api_builder_keys_revoke_legacy(
-            _request(kdb, body={"patient_id": "keys-a", "token_id": token_id})
-        )
-        assert rev_legacy.status_code == 200
         listing = json.loads((await server.api_builder_keys(_request(kdb, "keys-a"))).body)
         assert listing["keys"][0]["status"] == "revoked"
-        assert listing["legacy_tokens"][0]["status"] == "revoked"
-    assert await kdb.resolve_patient_from_token(legacy) is None
+    assert await retired_token_active(kdb, retired)  # its row is left alone
     assert await builder_keys.authenticate(kdb, data["key"]) is None
     async with kdb.db.execute("SELECT COUNT(*) FROM patient_tokens") as cur:
         assert (await cur.fetchone())[0] == 2  # nothing deleted
@@ -512,12 +499,11 @@ async def test_stranger_and_admin_read_only_view_are_refused(kdb):
             for fn in (
                 server.api_builder_keys_create,
                 server.api_builder_keys_revoke,
-                server.api_builder_keys_revoke_legacy,
             ):
                 resp = await fn(
                     _request(
                         kdb,
-                        body={"patient_id": "keys-a", "key_id": res["key_id"], "token_id": 1},
+                        body={"patient_id": "keys-a", "key_id": res["key_id"]},
                     )
                 )
                 assert resp.status_code in (403, 404), (who, fn.__name__)
@@ -533,7 +519,6 @@ async def test_routes_are_unknown_paths_while_switched_off(kdb, monkeypatch):
             server.api_builder_keys,
             server.api_builder_keys_create,
             server.api_builder_keys_revoke,
-            server.api_builder_keys_revoke_legacy,
         ):
             with pytest.raises(HTTPException) as exc:
                 await fn(_request(kdb, "keys-a", body={"patient_id": "keys-a"}))
@@ -547,7 +532,7 @@ def test_dashboard_panel_rules():
     js = (ROOT / "src/oncofiles/dashboard.js").read_text()
     html = (ROOT / "src/oncofiles/dashboard.html").read_text()
     assert 'id="keys-card"' in html
-    for action in ("createBuilderKey", "copyBuilderKey", "revokeBuilderKey", "revokeLegacyToken"):
+    for action in ("createBuilderKey", "copyBuilderKey", "revokeBuilderKey"):
         assert re.search(rf"\b{action}: 1", js), action  # DEMO_BLOCKED_ACTIONS
         assert f"function {action}(" in js
     start = js.index("// ── #1386: apps and keys")
@@ -566,4 +551,4 @@ def test_demo_twin_has_no_secret():
     twin = demo_dashboard.build([], "test", features={"builder_keys": True})["builder_keys"]
     text = json.dumps(twin)
     assert "ofk_" not in text and "onco_" not in text
-    assert twin["keys"] and twin["legacy_tokens"]
+    assert twin["keys"] and "legacy_tokens" not in twin

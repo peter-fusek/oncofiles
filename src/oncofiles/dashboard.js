@@ -72,7 +72,7 @@
       curatedNightly: 1, curatedReport: 1, curatedRun: 1, decideOffer: 1,
       deleteChatConversation: 1, disconnectAppleHealth: 1, disconnectDrive: 1,
       disconnectWithings: 1, dismissHealthFact: 1, downloadInboundVcard: 1,
-      downloadPatientExport: 1, editExercise: 1, generateConnectToken: 1, hideOnboarding: 1,
+      downloadPatientExport: 1, editExercise: 1, hideOnboarding: 1,
       hideOnboardingClosed: 1, hideShareModal: 1, inviteMember: 1, loadSources: 1,
       loadVisitBrief: 1, logout: 1, newChatConversation: 1, onboardingAsk: 1,
       onboardingSendByEmail: 1, onboardingUpload: 1, openBriefSource: 1, openBugReport: 1,
@@ -81,7 +81,7 @@
       pickMemberLang: 1, printVisitBrief: 1, quickLookStep: 1, refresh: 1,
       rejectQuarantine: 1, renewMember: 1, renewPublicLink: 1, resendMember: 1,
       restoreChatConversation: 1, restoreQuarantine: 1, retryChat: 1,
-      revokeAllAssistants: 1, revokeAssistant: 1, revokeBuilderKey: 1, revokeLegacyToken: 1,
+      revokeAllAssistants: 1, revokeAssistant: 1, revokeBuilderKey: 1,
       revokeMember: 1, revokePublicLink: 1, rotateInboundAddress: 1, rrConfirmCancel: 1,
       rrConfirmCheck: 1, rrConfirmGo: 1, rrSelectPatient: 1, rrStart: 1, rrToggle: 1,
       saveAppleHealthSettings: 1, saveCalendarSelection: 1, saveExerciseCorrection: 1,
@@ -109,7 +109,7 @@
     // Actions that write or need an account: in the demo they only explain themselves.
     var DEMO_BLOCKED_ACTIONS = {
       showOnboarding: 1, showGdriveSetup: 1, triggerManualSync: 1, wizardFinishConnect: 1,
-      generateConnectToken: 1, togglePatientArchive: 1, logout: 1, rotateInboundAddress: 1,
+      togglePatientArchive: 1, logout: 1, rotateInboundAddress: 1,
       approveQuarantine: 1, rejectQuarantine: 1, restoreQuarantine: 1, confirmReviewAsIs: 1,
       confirmInboxAsIs: 1,
       disconnectDrive: 1, downloadPatientExport: 1,
@@ -120,8 +120,8 @@
       // #1217 / #1219: the AI-connector switch and the renewal write too
       toggleMemberAi: 1, renewMember: 1,
       createPublicLink: 1, revokePublicLink: 1, copyPublicLink: 1, renewPublicLink: 1,
-      // #1386: builder keys and the legacy tokens write on the server
-      createBuilderKey: 1, copyBuilderKey: 1, revokeBuilderKey: 1, revokeLegacyToken: 1,
+      // #1386: builder keys write on the server
+      createBuilderKey: 1, copyBuilderKey: 1, revokeBuilderKey: 1,
       // #1562: revoking a connected assistant (one or all) writes on the server
       revokeAssistant: 1, revokeAllAssistants: 1,
       // #1562: confirming, correcting and dismissing a saved health fact write
@@ -3625,7 +3625,7 @@
       }
     }
 
-    // ── #1386: apps and keys (builder keys + legacy onco_ tokens, owner only) ──
+    // ── #1386: apps and keys (builder keys, owner only) ──
     var keysArmed = null;
     var newBuilderKey = '';
     var KEY_STATUS_TEXT = {
@@ -3668,8 +3668,6 @@
     function renderBuilderKeys(data) {
       var card = document.getElementById('keys-card');
       var list = document.getElementById('keys-list');
-      var legacyBlock = document.getElementById('legacy-tokens-block');
-      var legacyList = document.getElementById('legacy-tokens-list');
       if (!card || !list) return;
       if (!data || !data.enabled || isAdminMode || isSharedMode) { hideKeysCard(); return; }
       clearEl(list);
@@ -3706,30 +3704,6 @@
         row.appendChild(actions);
         list.appendChild(row);
       });
-      var legacy = data.legacy_tokens || [];
-      if (legacyBlock && legacyList) {
-        clearEl(legacyList);
-        legacy.forEach(function (t) {
-          var row = document.createElement('div');
-          row.className = 'members-row';
-          var name = document.createElement('span');
-          name.className = 'members-email-cell';
-          setI18n(name, t.label || 'Token bez označenia', t.label || 'Token without a label');
-          row.appendChild(name);
-          var st = document.createElement('span');
-          st.className = 'members-state';
-          var lab = KEY_STATUS_TEXT[t.status] || [String(t.status || ''), String(t.status || '')];
-          setI18n(st, lab[0] + ', bez platnosti, vytvorený ' + fmtDate(t.created_at, 'sk'),
-            lab[1] + ', no expiry, created ' + fmtDate(t.created_at, 'en'));
-          row.appendChild(st);
-          var actions = document.createElement('span');
-          actions.className = 'members-actions';
-          if (t.status === 'active') actions.appendChild(keyRevokeButton('revokeLegacyToken', t.id));
-          row.appendChild(actions);
-          legacyList.appendChild(row);
-        });
-        legacyBlock.hidden = !legacy.length;
-      }
       card.hidden = false;
     }
 
@@ -3795,9 +3769,9 @@
       }, function () {});
     }
 
-    async function revokeKeyLike(kind, id, btn) {
+    async function revokeBuilderKey(id, btn) {
       if (isAdminMode || !currentPatientId) return;
-      var armKey = currentPatientId + ':' + kind + ':' + id;
+      var armKey = currentPatientId + ':' + id;
       if (keysArmed !== armKey) {
         keysArmed = armKey;
         armButton(btn);
@@ -3813,9 +3787,7 @@
       keysArmed = null;
       if (btn) { btn.classList.remove('armed'); btn.disabled = true; }
       try {
-        var res = kind === 'legacy'
-          ? await postKeys('/api/builder-keys/revoke-legacy', { token_id: parseInt(id, 10) })
-          : await postKeys('/api/builder-keys/revoke', { key_id: String(id) });
+        var res = await postKeys('/api/builder-keys/revoke', { key_id: String(id) });
         if (!res) return;
         if (!res.ok) { keysStatus('Nepodarilo sa to zrušiť.', 'That could not be revoked.'); return; }
         keysStatus('Zrušené.', 'Revoked.');
@@ -3826,10 +3798,6 @@
         if (btn) btn.disabled = false;
       }
     }
-
-    async function revokeBuilderKey(id, btn) { await revokeKeyLike('key', id, btn); }
-
-    async function revokeLegacyToken(id, btn) { await revokeKeyLike('legacy', id, btn); }
 
     // ── Connected assistants (#1562, backend #1557) ──
     // The MCP OAuth grants of the signed-in ACCOUNT (not of a patient): loaded
@@ -8678,7 +8646,6 @@
     // one signs in under the name Zdravomat. Follows the SK/EN switch.
     var MCP_URL_EN = 'https://oncofiles.com/mcp';
     var MCP_URL_SK = 'https://zdravomat.sk/mcp';
-    var shareToken = '';  // an onco_ token minted in this dialog, for the command
 
     function mcpUrl() { return dashLang === 'sk' ? MCP_URL_SK : MCP_URL_EN; }
     function mcpName() { return dashLang === 'sk' ? 'zdravomat' : 'oncofiles'; }
@@ -8703,17 +8670,11 @@
     }
 
     function showShareModal() {
-      var genBtn = document.getElementById('share-gen-btn');
-      genBtn.disabled = false;
-      setI18n(genBtn, 'Vygenerovať token', 'Generate a token');
-      setI18n(document.getElementById('share-token'), 'zatiaľ nevygenerovaný', 'not generated yet');
-      shareToken = '';
       applyMcpUrl();
       // one credential for scripts: the app key, whenever the server has them on
       var keysCard = document.getElementById('keys-card');
       var keysOn = !!(keysCard && !keysCard.hidden);
       document.getElementById('share-key-note').hidden = !keysOn;
-      document.getElementById('share-token-box').hidden = keysOn;
       renderShareConnected();  // #1172: "Connected (Claude.ai, 4. 12.)" per client
       // #1645 U-002: ChatGPT is "coming soon"; name the chat only when it is on
       var withChat = chatEnabled || DEMO;
@@ -8740,43 +8701,10 @@
       });
     }
 
-    // #1390: the token is shown here, on the device that asked for it, so it
-    // is minted directly (no one-time share code: the page used to redeem the
-    // code itself at once, so the code it showed was already spent).
-    async function generateConnectToken() {
-      var btn = document.getElementById('share-gen-btn');
-      btn.disabled = true;
-      setI18n(btn, 'Generujem…', 'Generating…');
-      try {
-        var resp = await fetch('/api/patient-tokens', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ patient_id: currentPatientId, label: 'connect-ai' })
-        });
-        var data = await resp.json();
-        if (!resp.ok || !data.bearer_token) {
-          setI18n(btn, 'Nepodarilo sa. Skúsiť znova', 'It did not work. Try again');
-          btn.disabled = false;
-          return;
-        }
-        setI18n(btn, 'Token vygenerovaný', 'Token generated');
-        var tokenEl = document.getElementById('share-token');
-        tokenEl.removeAttribute('data-sk');
-        tokenEl.removeAttribute('data-en');
-        tokenEl.textContent = data.bearer_token;
-        shareToken = data.bearer_token;
-        updateShareInstructions();
-      } catch (e) {
-        setI18n(btn, 'Nepodarilo sa. Skúsiť znova', 'It did not work. Try again');
-        btn.disabled = false;
-      }
-    }
-
     function updateShareInstructions() {
       // Claude Code command (#1172: a remote server needs the http transport;
-      // without a token Claude Code signs in through /mcp, OAuth)
+      // Claude Code signs in through /mcp, OAuth)
       var cmd = 'claude mcp add --transport http ' + mcpName() + ' ' + mcpUrl();
-      if (shareToken) cmd += " --header 'Authorization: Bearer " + shareToken + "'";
       var el = document.getElementById('share-code-cmd');
       if (el) el.textContent = cmd;
     }

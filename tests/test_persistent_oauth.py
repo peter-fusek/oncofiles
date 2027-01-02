@@ -437,30 +437,6 @@ async def test_static_bearer_single_patient_still_defaults(db):
     assert _verified_patient_id.get() == SEED_PID
 
 
-async def test_patient_bearer_token_unaffected_by_fix(db):
-    """`onco_*` patient bearer tokens identify the patient via the token
-    itself — must still resolve to that specific patient regardless of
-    deployment size. The leak fix must NOT regress this path."""
-    from oncofiles.persistent_oauth import _verified_patient_id
-
-    # Multi-patient deployment (seed + new)
-    viktor_pid = "22222222-2222-4222-8222-222222222222"
-    await _insert_patient(
-        db,
-        patient_id=viktor_pid,
-        slug="viktor",
-        display_name="Viktor V.",
-    )
-    # Mint a patient token specifically for Viktor
-    viktor_token = await db.create_patient_token(viktor_pid, label="claude-desktop")
-
-    provider = PersistentOAuthProvider(db=db)
-    verified = await provider.verify_token(viktor_token)
-    assert verified is not None
-    assert verified.client_id == f"patient:{viktor_pid}"
-    assert _verified_patient_id.get() == viktor_pid
-
-
 # ── #478 proper fix: email-bound OAuth resolution ───────────────────────
 
 

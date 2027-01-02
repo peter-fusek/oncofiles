@@ -486,16 +486,9 @@ async def test_unbound_refresh_token_is_refused_and_not_rotated(odb, provider, m
     assert token_digest(legacy.refresh_token) in provider.refresh_tokens
 
 
-async def test_static_and_patient_bearer_are_unaffected(odb):
-    from oncofiles.models import Patient
-
-    pid = "00000000-0000-4000-8000-000000000898"
-    await odb.insert_patient(Patient(patient_id=pid, slug="kilo-test", display_name="Kilo Example"))
-    patient_token = await odb.create_patient_token(pid, label="t")
+async def test_static_bearer_is_unaffected(odb):
     p = PersistentOAuthProvider(db=odb, bearer_token=BEARER)
     assert await p.verify_token(BEARER) is not None
-    assert await p.verify_token(patient_token) is not None
-    assert _verified_patient_id.get() == pid
 
 
 # ── /authorize middleware + consent page ─────────────────────────────

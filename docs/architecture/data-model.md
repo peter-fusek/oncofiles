@@ -91,7 +91,7 @@ erDiagram
   GOOGLE_EMAIL ||--o| patient_selection : "current patient pick"
   GOOGLE_EMAIL ||--o{ DASHBOARD_SESSION : "signed cookie email|exp|tid|sig"
   GOOGLE_EMAIL |o--o| ENV_ADMIN_LIST : "DASHBOARD_ADMIN_EMAILS"
-  patients ||--o{ patient_tokens : "onco_* bearer = full access"
+  patients ||--o{ patient_tokens : "app key = read-only, at most 90 days"
   patients ||--o{ oauth_tokens : "Drive/Gmail connection (owner_email)"
   mcp_oauth_clients ||--o{ mcp_oauth_tokens : issues
   STATIC_BEARER ||--|| ENV_ADMIN_LIST : "MCP_BEARER_TOKEN = implicit admin"
@@ -143,7 +143,7 @@ flowchart TD
   R[request] --> K{credential}
   K -->|static MCP_BEARER_TOKEN| S["admin = true<br/>patient = single active patient, else none"]
   K -->|MCP OAuth token| O["email = mcp_oauth_tokens.user_email<br/>admin = email in DASHBOARD_ADMIN_EMAILS"]
-  K -->|onco_* patient token| P["patient = token's patient<br/>admin = false"]
+  K -->|app key| P["patient = key's patient<br/>admin = false"]
   K -->|dashboard cookie| D["email from signed cookie<br/>admin = email in DASHBOARD_ADMIN_EMAILS"]
   K -->|stdio| T["first active patient, admin = false"]
   O --> M{"patients whose caregiver_email<br/>contains the email"}
@@ -170,7 +170,7 @@ flowchart TD
    as a whole string. Login resolution, `list_patients` and the dashboard split the CSV.
    A second caregiver in the list therefore resolves to the patient by default but is denied
    when they pass `patient_slug`. This fails closed, so there is no leak.
-5. **Tokens are owner-less.** `onco_*` patient tokens have no user, no role cap and no expiry.
+5. **App keys** have a creator, a read-only scope and an expiry (at most 90 days); the owner-less `onco_*` tokens are retired.
    The static bearer (Oncoteam) is an implicit admin over all patients, not a service with
    explicit grants.
 6. **Three copies of the policy**, in `persistent_oauth.py`, `tools/_helpers.py` and `server.py`.

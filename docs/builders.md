@@ -1,6 +1,6 @@
 # Oncofiles for AI agents and builders
 
-Updated 2026-12-22
+Updated 2027-01-02
 
 Oncofiles keeps the health records of you and your family: the documents in your own Google Drive and the values read from them, each with the document and page it came from. If you want to build your own tool on top, for example an overview in Claude or a script, you connect through the MCP server. This page describes only what works today.
 
@@ -64,7 +64,7 @@ Oncofiles is listed in the Claude connector directory as a community connector: 
 - **Claude.ai:** OAuth. Add a custom connector with the address above and sign in with the Google account that is the patient's caregiver. A consent page shows which app is asking, where it sends you back and which account you are signed in with. Only known return addresses are accepted (claude.ai, claude.com, chatgpt.com, chat.openai.com).
 - **ChatGPT:** coming soon; we will announce it in What's new when it works.
 - **Claude Code and other apps on your computer:** OAuth with a return to a local address on your computer. Command: `claude mcp add --transport http oncofiles https://oncofiles.com/mcp`, then `/mcp` in Claude Code and sign in in the browser.
-- **Clients without OAuth:** a patient access token. Create it in the [dashboard](https://oncofiles.com/dashboard) under "Connect AI" and send it as `Authorization: Bearer <token>`. One token gives access to one patient. Treat it like a password; if it leaks, write to us and we revoke it.
+- **Clients without OAuth:** an app key. Create it in the [dashboard](https://oncofiles.com/dashboard) settings, under "Apps and keys", and send it as `Authorization: Bearer <key>`. It gives read-only access to one patient for at most 90 days. Treat it like a password; if it leaks, revoke it there at once.
 
 What your assistant reads goes to its provider (for example Anthropic or OpenAI) under your account there. When you share something you built, share its code, never results pasted into it.
 
@@ -90,8 +90,8 @@ These actions change who can reach the records, or remove them. No tool on the c
 
 | Action | Who completes it |
 | --- | --- |
-| Create an access token for a client without sign-in | a person, signed in, in the dashboard |
-| Revoke an access token | the maintainer, on the person's request |
+| Create an app key for a client without sign-in | a person, signed in, in the dashboard |
+| Revoke an app key | a person, signed in, in the dashboard |
 | Create or revoke a device import key | a person, signed in, in the dashboard |
 | Connect a Google Drive folder | a person, signed in, in the dashboard |
 | Disconnect Google Drive | a person, signed in, in the dashboard |

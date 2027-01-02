@@ -15,7 +15,7 @@ for every API path the dashboard calls an answer of the same shape:
     onboarding ~ GET /api/onboarding   (#1172, invented progress: 4/5, Claude.ai connected)
     members    ~ GET /api/members   (#1173, two invented people with access)
     public_links ~ GET /api/public-links   (#1173 slice B, one invented link)
-    builder_keys ~ GET /api/builder-keys   (#1386, one invented key + legacy token)
+    builder_keys ~ GET /api/builder-keys   (#1386, one invented key)
     (the three above, health_facts_pending, genetics, gmail_labels and
     calendar_calendars are optional features: each twin is the switched-off
     answer unless its production switch is on, see ``live_features``, #1591)
@@ -1690,9 +1690,8 @@ def build(
         # (#1591: while the feature is off or limited to listed accounts the
         # route does not exist, so the card stays hidden)
         "health_facts_pending": _health_facts_pending_demo() if on["health_facts"] else None,
-        # #1386: the demo twin of GET /api/builder-keys (one invented key and
-        # one invented legacy token, never a secret; creating and revoking only
-        # explain themselves)
+        # #1386: the demo twin of GET /api/builder-keys (one invented key,
+        # never a secret; creating and revoking only explain themselves)
         "builder_keys": {"enabled": False}
         if not on["builder_keys"]
         else {
@@ -1711,14 +1710,6 @@ def build(
                     "expires_at": "2027-03-12T09:00:00Z",
                     "last_used_at": "2027-02-12T07:30:00Z",
                     "revoked_at": None,
-                }
-            ],
-            "legacy_tokens": [
-                {
-                    "id": 1,
-                    "label": "",
-                    "created_at": "2027-01-20T10:00:00Z",
-                    "status": "active",
                 }
             ],
         },

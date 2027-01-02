@@ -290,7 +290,6 @@ def test_demo_blocks_the_actions_that_write():
         "showOnboarding",
         "showGdriveSetup",
         "triggerManualSync",
-        "generateConnectToken",
         "togglePatientArchive",
         "logout",
     }

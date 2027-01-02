@@ -29,7 +29,7 @@ async def fresh_db():
 
 @pytest.mark.asyncio
 async def test_full_onboarding_flow(fresh_db):
-    """Simulate complete new-user onboarding: create patient → token → docs → query."""
+    """Simulate complete new-user onboarding: create patient → docs → query."""
     db = fresh_db
 
     # Step 1: Create patient (simulates POST /api/patients)
@@ -43,14 +43,6 @@ async def test_full_onboarding_flow(fresh_db):
     assert created.slug == "e2e-test"
     pid = created.patient_id
     assert len(pid) == 36  # UUID
-
-    # Step 2: Generate bearer token (simulates token shown in wizard)
-    token = await db.create_patient_token(pid, label="e2e-initial")
-    assert token.startswith("onco_")
-
-    # Step 3: Verify token resolves back to patient
-    resolved = await db.resolve_patient_from_token(token)
-    assert resolved == pid
 
     # Step 4: Patient has zero documents initially
     count = await db.count_documents(patient_id=pid)
@@ -158,19 +150,3 @@ async def test_slug_resolution_roundtrip(fresh_db):
     fetched = await db.get_patient(created.patient_id)
     assert fetched is not None
     assert fetched.display_name == "Slug E2E"
-
-
-@pytest.mark.asyncio
-async def test_multiple_tokens_per_patient(fresh_db):
-    """A patient can have multiple bearer tokens (recovery scenario)."""
-    db = fresh_db
-    patient = Patient(patient_id="multi-token", display_name="Multi Token")
-    created = await db.insert_patient(patient)
-    pid = created.patient_id
-
-    token1 = await db.create_patient_token(pid, label="initial")
-    token2 = await db.create_patient_token(pid, label="recovery")
-
-    assert token1 != token2
-    assert await db.resolve_patient_from_token(token1) == pid
-    assert await db.resolve_patient_from_token(token2) == pid

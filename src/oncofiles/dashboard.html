@@ -652,11 +652,6 @@
  </div>
  <p id="key-new-note" class="inbound-terms" hidden data-sk="Kľúč sa zobrazí len teraz; uložený je len jeho odtlačok." data-en="The key is shown only now; only its fingerprint is stored.">Kľúč sa zobrazí len teraz; uložený je len jeho odtlačok.</p>
  <div id="keys-list" class="members-list"></div>
- <div id="legacy-tokens-block" class="links-block" hidden>
- <h3 data-sk="Staršie tokeny" data-en="Older tokens">Staršie tokeny</h3>
- <p class="section-lead" data-sk="Tokeny onco_ z okna Pripojiť AI fungujú ďalej. Token, ktorý nepoužívate, zrušte." data-en="onco_ tokens from the Connect AI dialog keep working. Remove a token you do not use.">Tokeny onco_ z okna Pripojiť AI fungujú ďalej. Token, ktorý nepoužívate, zrušte.</p>
- <div id="legacy-tokens-list" class="members-list"></div>
- </div>
  <p id="keys-status" class="inbound-status" role="status" hidden></p>
  </div>
  </details>
@@ -1187,16 +1182,8 @@
  <span id="share-url-other">https://oncofiles.com/mcp</span>
  <button class="btn" data-action="copyText|share-url-other" data-sk="Kopírovať" data-en="Copy">Kopírovať</button>
  </div>
- <!-- #1386: one credential for scripts, the app key; the onco_ token only while the server has app keys off (showShareModal) -->
+ <!-- #1386: one credential for scripts, the app key (shown while the server has app keys on, showShareModal) -->
  <p class="hint" id="share-key-note" hidden data-sk="Pre skripty a aplikácie bez prihlásenia si vytvorte kľúč aplikácie v časti Aplikácie a kľúče (len na čítanie, najviac 90 dní)." data-en="For scripts and apps without sign-in, create an app key in Apps and keys (read-only, at most 90 days).">Pre skripty a aplikácie bez prihlásenia si vytvorte kľúč aplikácie v časti Aplikácie a kľúče (len na čítanie, najviac 90 dní).</p>
- <div class="share-token-box" id="share-token-box">
- <label class="field-label" data-sk="Token pre aplikácie bez prihlásenia" data-en="Token for apps without sign-in">Token pre aplikácie bez prihlásenia</label>
- <p class="hint" data-sk="Token nikdy nevkladajte do chatu. Platí len pre tohto pacienta." data-en="Never paste the token into a chat. It is valid for this patient only.">Token nikdy nevkladajte do chatu. Platí len pre tohto pacienta.</p>
- <div class="share-field">
- <span id="share-token"></span>
- </div>
- <button class="btn" id="share-gen-btn" data-action="generateConnectToken" data-sk="Vygenerovať token" data-en="Generate a token">Vygenerovať token</button>
- </div>
  </div>
  <div id="share-tab-chatgpt" class="share-tab-content" role="tabpanel" aria-labelledby="share-tabbtn-chatgpt" hidden>
  <!-- ChatGPT is always "coming soon" (#1645 U-002); the chat clause only when the chat is on for this account (showShareModal) -->

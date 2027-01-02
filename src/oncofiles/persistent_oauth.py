@@ -4,8 +4,7 @@ Stores MCP OAuth clients and tokens in the database so they survive deploys.
 Auth codes are ephemeral (5 min) and not persisted.
 
 Token storage: only a SHA-256 digest of each issued access / refresh token is
-kept (``token_digest``), in memory and in ``mcp_oauth_tokens``, the same way
-patient ``onco_*`` tokens are stored as ``token_hash``. The token itself is
+kept (``token_digest``), in memory and in ``mcp_oauth_tokens``. The token itself is
 returned to the client once and afterwards only arrives with requests, where
 it is digested before any lookup.
 """
@@ -183,7 +182,7 @@ _verified_patient_id: contextvars.ContextVar[str] = contextvars.ContextVar(
 # OAuth with an email in DASHBOARD_ADMIN_EMAILS). Used by Phase 3 of the
 # v5.15 security sweep (#487) to gate admin-only MCP tools and to permit
 # ownership-check bypass on read-by-id tools. Never set by regular patient
-# OAuth or per-patient `onco_*` bearer tokens.
+# OAuth or an app key.
 _verified_caller_is_admin: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "verified_caller_is_admin", default=False
 )
@@ -197,7 +196,7 @@ _verified_caller_email: contextvars.ContextVar[str] = contextvars.ContextVar(
 
 # Set during verify_token to record HOW the caller authenticated (#604
 # whoami): "static_bearer" (operator MCP_BEARER_TOKEN), "oauth" (MCP OAuth),
-# "patient_bearer" (onco_* token). Empty when no token was verified (stdio,
+# "builder_key" (app key). Empty when no token was verified (stdio,
 # direct calls from tests).
 _verified_auth_method: contextvars.ContextVar[str] = contextvars.ContextVar(
     "verified_auth_method", default=""
@@ -232,8 +231,8 @@ def builder_key_for_caller():
 
 
 # #709: which MCP client the verified token belongs to (a code of
-# ``usage.CLIENT_KINDS``), set by verify_token: ``bearer`` for the static and
-# the onco_ patient tokens, for an OAuth token derived from the client's
+# ``usage.CLIENT_KINDS``), set by verify_token: ``bearer`` for the static token
+# and app keys, for an OAuth token derived from the client's
 # REGISTERED redirect URIs (``client_kind_for_redirects``), never from its
 # free-text client_name. Empty when no token was verified.
 _verified_client_kind: contextvars.ContextVar[str] = contextvars.ContextVar(
@@ -685,18 +684,14 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
             _verified_auth_method.set("static_bearer")
             _verified_client_kind.set("bearer")
             if self._db:
-                # Try patient_tokens first (if static token is also a patient token)
-                pid = await self._db.resolve_patient_from_token(token)
-                if not pid:
-                    # Static bearer without patient mapping → only safe to
-                    # default in a single-patient deployment (caller is
-                    # necessarily the one patient's owner). In multi-patient
-                    # deployments the static token is operator-level and
-                    # MUST pass patient_slug per call, so we return the
-                    # sentinel to force explicit scoping and close the
-                    # cross-patient leak class reported by an external user
-                    # on 2026-04-24 (same class as #476).
-                    pid = await self._safe_single_patient_pid()
+                # Only safe to default in a single-patient deployment (the
+                # caller is necessarily the one patient's owner). In
+                # multi-patient deployments the static token is operator-level
+                # and MUST pass patient_slug per call, so we return the
+                # sentinel to force explicit scoping and close the
+                # cross-patient leak class reported by an external user
+                # on 2026-04-24 (same class as #476).
+                pid = await self._safe_single_patient_pid()
                 if pid:
                     _verified_patient_id.set(pid)
             return AccessToken(token=token, client_id="static-bearer", scopes=[])
@@ -753,17 +748,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                 if pid:
                     _verified_patient_id.set(pid)
             return result
-        # 3. Patient bearer tokens (DB lookup — survives restarts without restore)
-        if self._db:
-            try:
-                patient_id = await self._db.resolve_patient_from_token(token)
-                if patient_id:
-                    _verified_patient_id.set(patient_id)
-                    _verified_auth_method.set("patient_bearer")
-                    _verified_client_kind.set("bearer")
-                    return AccessToken(token=token, client_id=f"patient:{patient_id}", scopes=[])
-            except Exception:
-                logger.warning("Patient token lookup failed", exc_info=True)
+        # Anything else, a retired ``onco_*`` patient token included, is refused.
         return None
 
     async def _safe_single_patient_pid(self) -> str:
@@ -800,8 +785,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
           4. If NO email was bound (unsigned-in caller or legacy token)
              → fall back to single-patient safe default, else sentinel.
 
-        Bearer-token (`onco_*`) flows are unaffected and remain per-patient
-        scoped via the token itself.
+        An app key names its patient itself and never comes here.
         """
         if not user_email:
             return await self._safe_single_patient_pid()
