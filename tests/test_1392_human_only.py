@@ -204,7 +204,7 @@ def test_the_walk_finds_a_planted_completer():
             "async def planted_tool(ctx):\n"
             "    return await share(ctx)\n"
             "async def planted_db_tool(db):\n"
-            "    return await db.create_patient_token('x')\n"
+            "    return await db.insert_builder_key('x')\n"
         ),
         "planted_helper.py": (
             "from oncofiles import sharing\n"
@@ -219,7 +219,7 @@ def test_the_walk_finds_a_planted_completer():
         ("oncofiles.tools.planted", "planted_db_tool"),
     ]
     hits = _reached_completers(modules, roots, _all_completers())
-    assert {h[2] for h in hits} == {"oncofiles.sharing.invite", ".create_patient_token"}
+    assert {h[2] for h in hits} == {"oncofiles.sharing.invite", ".insert_builder_key"}
 
 
 # ── an assistant never confirms an assistant's entry ──────────────────────

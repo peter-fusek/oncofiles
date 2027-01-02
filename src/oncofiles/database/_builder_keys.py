@@ -3,7 +3,7 @@
 Raw rows only: the key arrives here already hashed (keyed HMAC) and is never
 stored in clear. Every rule lives in ``oncofiles.builder_keys``.
 
-A builder key row has ``key_id`` set; a legacy ``onco_*`` row has it NULL.
+A builder key row has ``key_id`` set; a retired ``onco_*`` row has it NULL.
 Owner-side helpers take a keyword-only ``patient_id`` and filter on it in SQL
 (a key id of another patient matches no row). The one cross-patient read is
 ``get_builder_key_auth_row`` by the key id inside the presented key, which
@@ -118,33 +118,3 @@ class BuilderKeysMixin(DatabaseBase):
         )
         await self.db.commit()
         return cursor.rowcount > 0
-
-    async def list_legacy_patient_tokens(self, *, patient_id: str) -> list[dict]:
-        """The patient's ``onco_*`` rows (``key_id IS NULL``); never the hash."""
-        async with self.db.execute(
-            """SELECT id, label, created_at, is_active FROM patient_tokens
-               WHERE patient_id = ? AND key_id IS NULL ORDER BY created_at, id""",
-            (patient_id,),
-        ) as cursor:
-            return [dict(r) for r in await cursor.fetchall()]
-
-    async def revoke_legacy_patient_token(self, token_id: int, *, patient_id: str) -> bool | None:
-        """Soft-revoke one legacy token. None = not this patient's legacy token,
-        False = already inactive, True = revoked now."""
-        pid = require_patient_id(patient_id)
-        async with self.db.execute(
-            """SELECT is_active FROM patient_tokens
-               WHERE id = ? AND patient_id = ? AND key_id IS NULL""",
-            (token_id, pid),
-        ) as cursor:
-            row = await cursor.fetchone()
-        if row is None:
-            return None
-        if not row[0]:
-            return False
-        await self.db.execute(
-            "UPDATE patient_tokens SET is_active = 0 WHERE id = ? AND patient_id = ?",
-            (token_id, pid),
-        )
-        await self.db.commit()
-        return True

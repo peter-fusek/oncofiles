@@ -270,7 +270,6 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
         "dashboard_verify",
     ): "auth flow: local Google ID token check (#530), rate limited",
     ("/api/logout", "api_logout"): "auth flow: revokes only a token that verifies (#591)",
-    ("/api/share-link/{code}", "api_redeem_share_link"): "one-time code, in memory, rate limited",
     (
         "/oauth/authorize/{service}",
         "oauth_authorize",

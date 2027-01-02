@@ -1,7 +1,7 @@
 """#1172: every "connect your AI assistant" surface uses the same guide text.
 
 ``oncofiles.connect_guide`` is the one source. The Python surfaces render it
-(/llms.txt, /llms-sk.txt, the share-link redemption); the static ones (landing
+(/llms.txt, /llms-sk.txt); the static ones (landing
 ``#connect`` + its FAQ and JSON-LD, the Slovak JSON-LD, the dashboard Connect
 AI modal and dashboard.js) are checked here for the identical strings and for
 none of the retired forms.
@@ -34,7 +34,7 @@ def _block(html: str, start: str, end: str) -> str:
 
 
 CONNECT = _block(ASK, 'id="connect"', 'id="ask"')
-MODAL = _block(DASH_HTML, 'id="share-overlay"', "share-token-box")
+MODAL = _block(DASH_HTML, 'id="share-overlay"', "share-key-note")
 
 
 def _req(path: str) -> Request:
@@ -154,15 +154,6 @@ async def test_llms_texts_do_not_contradict_themselves_about_chatgpt():
     assert "- Ostatné MCP klienty: pozri https://zdravomat.sk/dokumentacia/pre-tvorcov.md" in sk
 
 
-def test_share_link_instructions_use_the_shared_guide():
-    out = cg.share_instructions("https://oncofiles.com/mcp", "onco_test")
-    assert out["claude_code"].startswith(cg.CLAUDE_CODE_CMD + " --header ")
-    assert cg.CHATGPT_PATH["en"] in out["chatgpt"]
-    assert cg.CLAUDE_AI_PATH["en"] in out["claude_ai"]
-    source = (SRC / "server.py").read_text(encoding="utf-8")
-    assert '"instructions": share_instructions(mcp_url, entry["bearer_token"])' in source
-
-
 async def test_no_surface_keeps_a_retired_form():
     en, sk = await _llms()
     surfaces = {
@@ -173,7 +164,6 @@ async def test_no_surface_keeps_a_retired_form():
         "dashboard.js": DASH_JS,
         "llms.txt": en,
         "llms-sk.txt": sk,
-        "share": json.dumps(cg.share_instructions("u", "t"), ensure_ascii=False),
         "server.py": (SRC / "server.py").read_text(encoding="utf-8"),
     }
     for name, text in surfaces.items():

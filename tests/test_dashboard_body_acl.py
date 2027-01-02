@@ -140,28 +140,24 @@ async def test_no_session_email_and_non_admin_denied():
     assert err.status_code == 403
 
 
-# ── Source-level invariant — all 5 endpoints call the helper ───────
+# ── Source-level invariant — all endpoints call the helper ───────
 
 
-def test_all_5_body_patient_id_endpoints_call_helper():
+def test_all_body_patient_id_endpoints_call_helper():
     """Regression lock: every dashboard POST that reads `body.get('patient_id')`
     must go through `_require_body_patient_access` before any DB mutation."""
     import inspect
 
     from oncofiles.server import (
-        api_create_patient_token,
-        api_create_share_link,
         api_enhance_trigger,
         api_gdrive_set_folder,
         api_sync_trigger,
     )
 
     for fn in (
-        api_create_patient_token,
         api_sync_trigger,
         api_enhance_trigger,
         api_gdrive_set_folder,
-        api_create_share_link,
     ):
         source = inspect.getsource(fn)
         # #867: routes call `_dashboard_body_patient`, which resolves the

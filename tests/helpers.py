@@ -1,5 +1,7 @@
 """Shared test helpers."""
 
+import hashlib
+import secrets
 from datetime import date
 
 from oncofiles.models import (
@@ -154,3 +156,24 @@ def fake_download_capped(gdrive, file_id, *, max_bytes, listed_size=0):
     if len(data) > max_bytes:
         raise drive_ops.DownloadTooLargeError(f"download over {max_bytes} bytes")
     return data
+
+
+async def insert_retired_token(db, patient_id: str, label: str = "") -> str:
+    """One row of the retired ``onco_*`` patient tokens, as production holds
+    them (no writer exists any more). Returns the plain token."""
+    token = f"onco_{secrets.token_urlsafe(32)}"
+    await db.db.execute(
+        "INSERT INTO patient_tokens (patient_id, token_hash, label) VALUES (?, ?, ?)",
+        (patient_id, hashlib.sha256(token.encode()).hexdigest(), label),
+    )
+    await db.db.commit()
+    return token
+
+
+async def retired_token_active(db, token: str) -> bool:
+    """``is_active`` of that row."""
+    async with db.db.execute(
+        "SELECT is_active FROM patient_tokens WHERE token_hash = ?",
+        (hashlib.sha256(token.encode()).hexdigest(),),
+    ) as cursor:
+        return bool((await cursor.fetchone())[0])

@@ -118,7 +118,7 @@ def test_page_is_dated_and_describes_only_what_is_live(lang):
     md = builders_docs.markdown(lang)
     stamp = "Aktualizované" if lang == SK else "Updated"
     assert f"{stamp} {builders_docs.UPDATED}" in md
-    assert builders_docs.UPDATED == "2026-12-22"
+    assert builders_docs.UPDATED == "2027-01-02"
     assert builders_docs.GLAMA_URL in md  # the directory listing's backlink
     # #1256: the Claude connector directory listing, worded as a community
     # connector (never "verified" / "official"); the URL is never fetched here.
@@ -127,6 +127,8 @@ def test_page_is_dated_and_describes_only_what_is_live(lang):
     assert CLAUDE_DIRECTORY_URL in md
     assert ("komunitný konektor" if lang == SK else "community connector") in md
     low = md.lower()
+    # the credential without sign-in is the app key; the old token is retired
+    assert ("kľúč aplikácie" if lang == SK else "an app key") in low and "onco_" not in low
     for word in ("€", "eur ", "price", "cena", "api key", "api kľúč",
                  "ofk_", "pricing", "subscription", "predplatné"):  # fmt: skip
         assert word not in low, word
@@ -291,7 +293,8 @@ def test_markup_is_csp_safe_and_escaped(lang):
     body = builders_docs.page_html(lang)
     assert not re.search(r"\son[a-z]+\s*=", body)
     assert "<script" not in body and "<style" not in body
-    assert "<token>" not in body and "&lt;token&gt;" in body
+    key = "kľúč" if lang == SK else "key"
+    assert f"<{key}>" not in body and f"&lt;{key}&gt;" in body
     assert body.count("<h1>") == 1 and "<table>" in body
     assert '<p class="updated">' in body
     hosts = set(re.findall(r'href="https?://([^/"]+)', body))

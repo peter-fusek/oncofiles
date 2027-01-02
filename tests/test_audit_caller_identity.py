@@ -101,16 +101,6 @@ async def test_oauth_call_logs_method_and_email_hash(pdb):
     _no_raw_email(row)
 
 
-async def test_patient_bearer_call_logs_method(pdb):
-    token = await pdb.create_patient_token(PRIMARY_TEST_UUID, label="test")
-    provider = PersistentOAuthProvider(db=pdb, bearer_token=STATIC_TOKEN)
-    assert await provider.verify_token(token) is not None
-
-    row = await _audited_row(pdb, "t_patient_bearer")
-    assert row["auth_method"] == "patient_bearer"
-    assert row["caller_email_hash"] is None
-
-
 async def test_static_bearer_call_logs_method(pdb):
     provider = PersistentOAuthProvider(db=pdb, bearer_token=STATIC_TOKEN)
     assert await provider.verify_token(STATIC_TOKEN) is not None

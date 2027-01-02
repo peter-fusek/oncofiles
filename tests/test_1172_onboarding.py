@@ -447,8 +447,7 @@ def test_state_marks_are_shapes():
 
 
 def test_connect_modal_guides_have_our_own_illustrations():
-    modal = HTML[HTML.index('id="share-overlay"') : HTML.index('id="share-token-box"')
-                 if 'id="share-token-box"' in HTML else HTML.index("share-token-box")]  # fmt: skip
+    modal = HTML[HTML.index('id="share-overlay"') : HTML.index('id="share-key-note"')]
     shots = re.findall(r'<img src="/guide/([a-z-]+\.svg)"', modal)
     # ChatGPT is "coming soon" (#1645 U-002): no steps, no picture
     assert shots == ["connect-claude.svg", "connect-code.svg"]

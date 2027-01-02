@@ -303,7 +303,7 @@ def test_write_route_sweep_found_the_routes():
         "api_gdrive_set_folder",
         "api_inbound_address_rotate",
         "api_inbound_quarantine_decide",
-        "api_create_patient_token",
+        "api_builder_keys_create",
         "api_members_invite",
         "api_members_revoke",
         "api_update_patient",

@@ -17,8 +17,8 @@ No tool on this list completes these actions. A person does them:
 
 | Action | Who completes it |
 | --- | --- |
-| Create an access token for a client without sign-in | a person, signed in, in the dashboard |
-| Revoke an access token | the maintainer, on the person's request |
+| Create an app key for a client without sign-in | a person, signed in, in the dashboard |
+| Revoke an app key | a person, signed in, in the dashboard |
 | Create or revoke a device import key | a person, signed in, in the dashboard |
 | Connect a Google Drive folder | a person, signed in, in the dashboard |
 | Disconnect Google Drive | a person, signed in, in the dashboard |
@@ -1544,8 +1544,8 @@ treatment, metastases, comorbidities, and excluded therapies.
 
 Scoping (#493 + #497/#498): admin callers see every patient; non-admin
 OAuth callers see only patients whose `caregiver_email` matches the
-caller's Google email; patient-bearer (`onco_*`) callers see only the
-single patient their token is bound to. Unauthorized slug lookups return
+caller's Google email; app-key callers see only the
+single patient their key is bound to. Unauthorized slug lookups return
 the same empty-plus-guidance shape as `list_patients` — never PHI
 (name, DOB, surgeries, etc.).
 
@@ -1892,7 +1892,7 @@ List the patients you can access.
 
 Scoping (#487 / #483 / #590): never more than the caller's own access.
 OAuth callers (admin or not) see only patients whose `caregiver_email`
-matches their Google email; patient-bearer (`onco_*`) and stdio callers
+matches their Google email; app-key and stdio callers
 see only their bound patient; the static operator bearer keeps the full
 list for server-to-server use. See `_accessible_patients`. Your OWN
 records also carry `record_ref` + `record_label` (what the health_facts

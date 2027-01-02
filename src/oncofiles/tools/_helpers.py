@@ -359,7 +359,7 @@ async def _accessible_patients(db: Database) -> list:
     - An admin caller without an email is, in production, only the static
       ``MCP_BEARER_TOKEN`` (server-to-server: Oncoteam's patient registry
       sync relies on the full list). It keeps every active patient.
-    - Anyone else (patient bearer ``onco_*``, stdio) sees only the patient
+    - Anyone else (app key, stdio) sees only the patient
       bound to the request, or nothing.
     """
     from oncofiles.constants import NO_PATIENT_ACCESS_SENTINEL
