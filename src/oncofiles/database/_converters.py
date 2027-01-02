@@ -50,14 +50,24 @@ def _safe_date(value: str | None) -> date | None:
 
 
 def _row_to_oauth_token(row: Any) -> OAuthToken:
-    """Convert a database row to an OAuthToken model."""
+    """Convert a database row to an OAuthToken model (sealed tokens opened). A
+    token that cannot be opened is empty and counts as expired."""
+    from oncofiles import google_token_seal
+
+    access, refresh = (
+        google_token_seal.unseal(
+            row[column], patient_id=row["patient_id"], provider=row["provider"], column=column
+        )
+        for column in google_token_seal.COLUMNS
+    )
+    expiry = row["token_expiry"] if access is not None else None
     return OAuthToken(
         id=row["id"],
         patient_id=row["patient_id"],
         provider=row["provider"],
-        access_token=row["access_token"],
-        refresh_token=row["refresh_token"],
-        token_expiry=(datetime.fromisoformat(row["token_expiry"]) if row["token_expiry"] else None),
+        access_token=access or "",
+        refresh_token=refresh or "",
+        token_expiry=datetime.fromisoformat(expiry) if expiry else None,
         gdrive_folder_id=row["gdrive_folder_id"],
         gdrive_folder_name=_safe_get(row, "gdrive_folder_name"),
         owner_email=_safe_get(row, "owner_email"),

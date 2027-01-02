@@ -4565,8 +4565,9 @@ async def readiness(request: Request) -> JSONResponse:
         result["trusted_proxies"] = trusted_proxies_status()
         # #1555: the DCR and sign-up daily budgets (caps, last window counts,
         # refusals, an 80 % alert flag). In-memory counts, no DB call.
-        from oncofiles import capacity_limits, refresh_reuse
+        from oncofiles import capacity_limits, google_token_seal, refresh_reuse
 
+        result["google_tokens"] = google_token_seal.status()  # flags and a count, no DB
         result["capacity"] = capacity_limits.status()
         result["mail_budget"] = mailer.budget_status()  # #1618, counts only
         from oncofiles import write_limits

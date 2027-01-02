@@ -332,6 +332,9 @@ def refresh_access_token(refresh_token: str) -> dict:
     """
     import httpx
 
+    if not refresh_token:  # nothing stored, or it cannot be opened (google_token_seal)
+        raise ValueError("no refresh token")
+
     response = httpx.post(
         TOKEN_URL,
         data={

@@ -271,6 +271,8 @@ OPERATOR_TOOLS: frozenset[str] = frozenset(
         # erasure on request (#856)
         "erase_patient",
         "erase_account_traces",
+        # seals (or opens again) the stored Google tokens
+        "google_tokens_convert",
         # one-off lifecycle e-mail to one named patient (#1136)
         "lifecycle_send",
         "dtc_genetics_import",

@@ -637,6 +637,18 @@ def withings_token_key() -> bytes:
     return hmac.new(holding_store_key(), _WITHINGS_TOKEN_PURPOSE, hashlib.sha256).digest()
 
 
+# The Google tokens of ``oauth_tokens`` (``google_token_seal``), from the
+# MANDATORY ``HOLDING_STORE_SECRET`` like the Withings ones. Replacing that
+# secret makes sealed tokens unreadable: open them first (``google_tokens_convert``
+# with the switch off).
+_GOOGLE_TOKEN_PURPOSE = b"oncofiles.google.token_enc.v1"
+
+
+def google_token_key() -> bytes:
+    """32-byte AES-GCM key of the sealed ``oauth_tokens`` columns."""
+    return hmac.new(holding_store_key(), _GOOGLE_TOKEN_PURPOSE, hashlib.sha256).digest()
+
+
 # #1386 builder keys (ofk_live_ / ofk_test_): only a keyed HMAC of the key is
 # stored (``patient_tokens.token_hash``). Source, in this order:
 #   1. ``BUILDER_KEY_SECRET`` = ``hex:<64 hex>`` → those raw 32 bytes ARE the

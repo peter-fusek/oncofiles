@@ -863,6 +863,38 @@ async def erase_account_traces(
     return json.dumps(result, default=str)
 
 
+async def google_tokens_convert(ctx: Context, dry_run: bool = True) -> str:
+    """Bring the stored Google tokens to the current setting (admin only, operator surface).
+
+    With GOOGLE_TOKEN_SEALING=true every token still stored in clear is sealed;
+    with the switch off every sealed one is opened again, which is the way back
+    before an older version is deployed or HOLDING_STORE_SECRET is replaced.
+    Safe to repeat. Answers counts and codes, never a token or a record.
+
+    Args:
+        dry_run: True (default) counts only; False writes.
+    """
+    from oncofiles import data_rights, google_token_seal
+    from oncofiles.constants import SYSTEM_NO_PATIENT
+    from oncofiles.tools._helpers import _caller_email, _require_admin_or_raise
+
+    try:
+        _require_admin_or_raise("google_tokens_convert")
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
+    db = _get_db(ctx)
+    result = await google_token_seal.convert_all(db, dry_run=bool(dry_run))
+    if not dry_run:
+        await data_rights.audit(
+            db,
+            patient_id=SYSTEM_NO_PATIENT,
+            tool="google_tokens_convert",
+            caller_email=_caller_email(),
+            data={**result, "status": "failed" if "error" in result else "ok"},
+        )
+    return json.dumps(result)
+
+
 def register(mcp):
     mcp.tool()(get_patient_context)
     mcp.tool()(update_patient_context)
@@ -876,3 +908,4 @@ def register(mcp):
     mcp.tool()(adoption_digest_send)
     mcp.tool()(erase_patient)
     mcp.tool()(erase_account_traces)
+    mcp.tool()(google_tokens_convert)
