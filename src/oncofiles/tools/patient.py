@@ -171,6 +171,10 @@ async def update_patient_context(
     (like biomarkers, treatment, physicians) are merged recursively.
     Persisted to database for durability.
 
+    The patient's name, date of birth and patient type cannot be changed
+    with this tool: an update that would change one writes nothing and
+    answers `identity_field_locked`.
+
     Args:
         updates_json: JSON object with fields to update. Example:
             '{"treatment": {"current_cycle": 3}}'
@@ -182,10 +186,6 @@ async def update_patient_context(
     the fields this record already holds. An update is bounded in size
     (the whole update, each text, lists, nesting); beyond a bound nothing
     is written and the answer names the field.
-
-    The patient's name, date of birth and patient type cannot be changed
-    with this tool: an update that would change one writes nothing and
-    answers `identity_field_locked`.
     """
     if len(updates_json) > CONTEXT_UPDATE_MAX_CHARS:
         return json.dumps({"error": "too_long", "field": "updates_json"})

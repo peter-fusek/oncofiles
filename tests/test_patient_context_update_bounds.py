@@ -192,6 +192,14 @@ async def test_the_same_identity_values_may_be_sent_back(
     assert (await _stored(mem_db))["note"] == "new"
 
 
+async def test_an_assistant_reads_the_rule_in_the_tool_description():
+    """The framework cuts a description at "Args": the rule stands above it."""
+    from fastmcp.tools import Tool
+
+    listed = Tool.from_function(patient_tools.update_patient_context).description
+    assert "identity_field_locked" in listed
+
+
 async def test_the_operator_can_correct_it_on_request(
     monkeypatch, isolated_contexts, mem_db, auth_method
 ):

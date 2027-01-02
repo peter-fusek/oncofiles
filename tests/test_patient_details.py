@@ -135,6 +135,28 @@ async def test_the_same_values_write_nothing(record):
     assert count["n"] == 0
 
 
+async def test_a_failed_second_write_is_repaired_by_saving_again(record, monkeypatch):
+    db, pid = record
+    await _stored(db, pid)
+    body = {"patient_id": pid, "name": "Testa Beta"}
+    async with _client(db, OWNER) as client:
+        await client.post(URL, json={"patient_id": pid, "name": "Testa Prva"}, headers=SAME_ORIGIN)
+        with monkeypatch.context() as mp:
+
+            async def broken(*args, **kwargs):
+                raise RuntimeError("synthetic")
+
+            mp.setattr(patient_context, "save_to_db", broken)
+            failed = await client.post(URL, json=body, headers=SAME_ORIGIN)
+        assert failed.status_code == 500
+        shown = (await client.get(URL, params={"patient_id": pid})).json()
+        assert shown["name"] == "Testa Prva", "an unstored value is never shown"
+        again = await client.post(URL, json=body, headers=SAME_ORIGIN)
+    assert again.status_code == 200
+    assert (await _stored(db, pid))["name"] == "Testa Beta"
+    assert (await db.get_patient(pid)).display_name == "Testa Beta"
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [

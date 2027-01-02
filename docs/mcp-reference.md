@@ -2575,6 +2575,10 @@ Update specific fields in the patient clinical context.
 Merges the provided updates into the current context. Nested dicts
 (like biomarkers, treatment, physicians) are merged recursively.
 Persisted to database for durability.
+
+The patient's name, date of birth and patient type cannot be changed
+with this tool: an update that would change one writes nothing and
+answers `identity_field_locked`.
 ```
 
 | Parameter | Type | Required | Default | Description |

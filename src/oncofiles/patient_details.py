@@ -72,10 +72,18 @@ async def save(db, patient_id: str, changes: dict, *, caller_hash: str | None) -
     changed = {k: v for k, v in changes.items() if before[k] != v}
     if not changed:
         return before
-    updated = patient_context.update_context(changed, patient_id=patient_id)
-    await patient_context.save_to_db(db.db, updated, patient_id=patient_id)
+    # The name is two writes: the patient row first, the context (the one the
+    # form shows) last. If the second fails, the form still shows the old name,
+    # so saving again repairs both.
     if "name" in changed:
         await db.update_patient(patient_id, display_name=changed["name"])
+    updated = patient_context.update_context(changed, patient_id=patient_id)
+    try:
+        await patient_context.save_to_db(db.db, updated, patient_id=patient_id)
+    except Exception:
+        # never serve a value that was not stored: the next read asks the DB
+        patient_context._contexts.pop(patient_id, None)
+        raise
     await db.insert_activity_log(
         ActivityLogEntry(
             patient_id=patient_id,
