@@ -292,12 +292,19 @@ class FactsMixin:
                 out[r["code"]] = [n for n in names if isinstance(n, str) and n.strip()]
         return out
 
-    async def fact_code_composites(self) -> list[dict]:
+    async def fact_code_composites(self, *, patient_id: str) -> list[dict]:
         """Learned composite readings (#1582): the folded name said, its ordered
-        component fact codes and the separator ("krvny tlak" → BP_SYS, BP_DIA)."""
+        component fact codes and the separator ("krvny tlak" → BP_SYS, BP_DIA).
+        ``confirmed_here``: a person confirmed a fact of THIS record that was
+        split exactly so; only that makes a row trusted for it."""
         async with self.db.execute(
-            "SELECT name_key, components_json, separator, source, uses, confirmations, model "
-            "FROM fact_code_composites ORDER BY id"
+            "SELECT name_key, components_json, separator, source, uses, confirmations, model, "
+            "EXISTS (SELECT 1 FROM chat_statements s WHERE s.patient_id = ? "
+            "AND s.composite_key = c.name_key AND s.composite_components = c.components_json "
+            "AND s.composite_confirmed_at IS NOT NULL AND s.status = 'active' "
+            "AND s.deleted_at IS NULL) AS confirmed_here "
+            "FROM fact_code_composites c ORDER BY id",
+            (patient_id,),
         ) as cur:
             rows = _rows(await cur.fetchall())
         for r in rows:

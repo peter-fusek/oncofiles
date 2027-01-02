@@ -399,7 +399,11 @@ def test_unconfirmed_model_row_never_splits_in_the_tidy():
     assert _ctx(rows).composites == ()
     out = chat_tidy.tidy_items([_en()], _ctx(rows))
     assert len(out) == 1 and out[0].outcome != chat_tidy.OUTCOME_TIDIED
-    confirmed = [{**LEARNED[0], "source": "llm", "confirmations": 2}]
+    # confirmed in other records only: still not trusted here
+    first = {**LEARNED[0], "source": "llm"}
+    elsewhere = [{**first, "confirmations": 9, "confirmed_here": False}]
+    assert _ctx(elsewhere).composites == ()
+    confirmed = [{**first, "confirmed_here": True}]
     assert len(chat_tidy.tidy_items([_en()], _ctx(confirmed))) == 2
 
 
@@ -473,8 +477,7 @@ async def test_unit_not_of_the_code_is_refused(hdb, model, switch_on):
 async def test_trusted_row_asks_only_the_unit(hdb, model, switch_on):
     with oauth("owner-1560@example.test"):
         await save(hdb, [bp_item()])
-    await hdb.db.execute("UPDATE fact_code_composites SET confirmations = 1")
-    await hdb.db.commit()
+    await _confirm_row(hdb)
     model.calls.clear()
     model.answer = BP_UNITS_ANSWER
     with oauth("owner-1560@example.test"):
@@ -573,7 +576,7 @@ async def test_assistant_verify_never_counts(hdb, model, switch_on):
     assert await _confirmations(hdb) == 0
     assert all(f["composite_confirmed_at"] is None for f in await _derived(hdb))
     # still untrusted: the tidy never splits by this row alone
-    composites = await hdb.fact_code_composites()
+    composites = await hdb.fact_code_composites(patient_id=A)
     assert not chat_tidy.TidyContext.from_rows(
         VOCAB_ROWS, today=TIDY_TODAY, composites=composites
     ).composites
@@ -687,7 +690,7 @@ async def test_a_copied_statement_key_in_metadata_never_counts(hdb, model, switc
 async def test_another_record_only_touches_its_own_statements(hdb, model, switch_on):
     """The learned row is SHARED vocabulary (a folded name and codes, no value):
     a person's confirmation on record B counts for it, exactly like one on A,
-    and makes it trusted for every record. Nothing else of A changes: B's
+    but makes it trusted only for B. Nothing else of A changes: B's
     review marks only B's statements, and a statement id of A named under B
     is not found."""
     from tests.test_health_facts_tools import OTHER, B
@@ -741,3 +744,42 @@ def test_components_signature_is_the_stored_one():
     assert chat_tidy.composite_components_json(["BP_SYS", "BP_DIA"]) == json.dumps(
         ["BP_SYS", "BP_DIA"]
     )
+
+
+async def test_a_split_confirmed_in_one_record_never_decides_another(
+    hdb, model, switch_on, monkeypatch
+):
+    """One account confirms the two numbers the wrong way round in its own
+    record. Nobody else's reading may follow that; for them the model is asked
+    and the answer validated, as for a name nobody has confirmed."""
+    from tests.test_health_facts_tools import OTHER, B
+
+    model.answer = json.dumps({"components": [{"code": "BP_DIA"}, {"code": "BP_SYS"}]})
+    with oauth("owner-1560@example.test"):
+        await save(hdb, [bp_item(value="80/120", span="krvný tlak 80/120 mmHg")])
+    await _confirm_row(hdb)
+    assert await _confirmations(hdb) == 1
+    trusted = {
+        pid: [r["confirmed_here"] for r in await hdb.fact_code_composites(patient_id=pid)]
+        for pid in (A, B)
+    }
+    assert trusted == {A: [1], B: [0]}
+    # without the model the other record asks the person instead of guessing
+    monkeypatch.delenv(chat_split.SWITCH_ENV)
+    model.calls.clear()
+    with oauth(OTHER, grant="grant-uuid-1560-b"):
+        out = await save(hdb, [bp_item("e-b-1", value="131/85", span="krvný tlak 131/85 mmHg")])
+    assert model.calls == [] and out["data"]["items"][0]["outcome"] == "needs_info"
+    # with the model it gets its own, right order
+    monkeypatch.setenv(chat_split.SWITCH_ENV, "true")
+    model.answer = json.dumps({"components": [{"code": "BP_SYS"}, {"code": "BP_DIA"}]})
+    with oauth(OTHER, grant="grant-uuid-1560-b"):
+        await save(hdb, [bp_item("e-b-2", value="131/85", span="krvný tlak 131/85 mmHg")])
+    assert len(model.calls) == 1
+    values = await _all(
+        hdb,
+        "SELECT code, value_num FROM clinical_records WHERE patient_id = ? "
+        "AND source = 'chat-statement' AND deleted_at IS NULL",
+        (B,),
+    )
+    assert {v["code"]: v["value_num"] for v in values} == {"BP_SYS": 131, "BP_DIA": 85}

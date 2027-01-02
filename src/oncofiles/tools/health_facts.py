@@ -198,7 +198,7 @@ async def _tidy_context(db, pid: str) -> chat_tidy.TidyContext:
     said = await db.fact_code_said_aliases()
     for r in rows:
         r["said_aliases"] = said.get(r["code"], [])  # #1560: words people say
-    composites = await db.fact_code_composites()
+    composites = await db.fact_code_composites(patient_id=pid)
     try:
         return chat_tidy.TidyContext.from_rows(
             rows, birth_date=dob, today=_today(), composites=composites

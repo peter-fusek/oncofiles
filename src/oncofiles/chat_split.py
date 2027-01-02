@@ -6,7 +6,8 @@ only the component codes (``BP_SYS`` / ``BP_DIA``), so the deterministic tidy
 decision (2026-12-21): no composite mapping is written by hand. Instead:
 
 1. **Trusted learned row** (``fact_code_composites``, keyed by the folded name
-   as said; source ``user``, or a person confirmed a fact from it):
+   as said; source ``user``, or a person confirmed a fact of THIS record
+   split by it):
    ``chat_tidy`` splits deterministically, no model call. A split that passes
    the validation again counts one ``uses``. An UNCONFIRMED model row was
    learned during some other save (possibly another record's) and is never
@@ -52,9 +53,10 @@ statement (``composite_confirmed_at``); an unverify or a dismissal clears it.
 The row's count is then recomputed as the active statements of ANY record with
 that key, those components and a mark (``db.set_composite_confirmation``):
 one per statement, which is one per fact, so a repeat never counts twice and
-a take-back removes only its own. The row is shared vocabulary, so one
-record's confirmation makes it trusted for every record: exactly why an
-assistant's confirmation never counts (a model mapping must never certify
+a take-back removes only its own. The row is shared vocabulary, but a
+confirmation makes it trusted only for the record it was given in
+(``confirmed_here``); for every other record the model is asked again and the
+split validated. An assistant's confirmation never counts (a model mapping must never certify
 itself; ``verify_fact`` through an assistant also refuses an assistant-entered
 fact). A correction changes the value, never the code (``correct_fact`` has no
 code), so it neither counts nor takes back. A confirmation for a mapping the
