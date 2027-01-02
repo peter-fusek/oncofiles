@@ -303,6 +303,18 @@ async def revoke_grant(db, email: str, grant_id: str, *, provider=None) -> dict:
     return {"status": "revoked", "grants": 1, "rows": n}
 
 
+async def live_grants(db, email: str) -> dict[str, list[dict]]:
+    """Grant id → its token rows, the account's live grants only."""
+    now = time.time()
+    return {g: rs for g, rs in (await _grants(db, email)).items() if any(_live(r, now) for r in rs)}
+
+
+async def revoke_grants(db, grant_ids: list[str], *, provider=None) -> None:
+    """Revoke grants the server itself chose (``grant_limits``)."""
+    await _mark_revoked(db, grant_ids)
+    forget_in_memory(provider, await _grant_keys(db, grant_ids))
+
+
 async def revoke_reused_grant(db, grant_id: str, *, provider=None) -> None:
     """Revoke a grant whose exchanged refresh token came back (#1618,
     ``refresh_reuse``): decided by the server, so no account is checked."""
