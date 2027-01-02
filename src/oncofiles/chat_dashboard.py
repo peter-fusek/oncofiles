@@ -613,6 +613,7 @@ async def conversations(db, patient_id: str, *, trashed: bool) -> dict:
         item = {
             "conversation_id": row["conversation_id"],
             "title": row.get("title"),
+            "unreadable": bool(row.get("unreadable")),
             "last_at": row.get("last_at"),
             "turns": int(row.get("messages") or 0),
         }

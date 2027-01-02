@@ -119,6 +119,18 @@ process.stdout.write(JSON.stringify([out, scrolled, parsePageHash('#chat'),
     assert chat == "chat" and settings is None and odd is None
 
 
+@needs_node
+def test_a_conversation_that_no_longer_opens_says_so():
+    got = _node(
+        _fn("chatConvTitle")
+        + """
+process.stdout.write(JSON.stringify([chatConvTitle({ title: null, unreadable: true })[0],
+  chatConvTitle({ title: 'Otázka' })[0], chatConvTitle({ title: null })[0]]));
+"""
+    )
+    assert got == ["Tento rozhovor sa už nedá otvoriť", "Otázka", "Rozhovor bez názvu"]
+
+
 def test_what_leads_to_another_part_opens_its_tab():
     assert "showPage('docs');" in _fn("showDocList") and "showPage('docs');" in _fn(
         "openUploadPanel"

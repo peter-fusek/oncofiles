@@ -155,7 +155,7 @@ async def test_new_conversation_is_stored_and_reloaded(chat_db, monkeypatch):
     assert conv["conversation_id"] == cid
     assert conv["title"] == SECRET_Q[: chat_history.TITLE_CHARS]
     assert conv["turns"] == 2 and conv["last_at"]
-    assert set(conv) == {"conversation_id", "title", "last_at", "turns"}
+    assert set(conv) == {"conversation_id", "title", "last_at", "turns", "unreadable"}
 
     turns = json.loads((await _open(chat_db, cid)).body)["turns"]
     question, answer = turns

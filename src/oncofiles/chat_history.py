@@ -342,7 +342,12 @@ async def list_conversations(
             patient_id=patient_id, conversation_id=conv["conversation_id"], trashed=trashed
         )
         text = _open_text(first, patient_id) if first else None
-        out.append({**conv, "title": text[:TITLE_CHARS] if text else None})
+        # a question that is stored but no longer opens (sealed with an
+        # earlier key): the list says so instead of "untitled"
+        unreadable = bool(first and first.get("body_enc") and text is None)
+        out.append(
+            {**conv, "title": text[:TITLE_CHARS] if text else None, "unreadable": unreadable}
+        )
     return out
 
 

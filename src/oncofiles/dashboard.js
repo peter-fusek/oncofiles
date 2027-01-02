@@ -1109,6 +1109,7 @@
     }
 
     function chatConvTitle(c) {
+      if (c && c.unreadable) return ['Tento rozhovor sa už nedá otvoriť', 'This conversation can no longer be opened'];
       // the stored title is the start of the first question, in its own language
       // (the demo twin carries an English *_en twin, read through loc)
       var sk = String((c && c.title) || '').replace(/\s+/g, ' ').trim();
