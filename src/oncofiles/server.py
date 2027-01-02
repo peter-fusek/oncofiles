@@ -4569,6 +4569,9 @@ async def readiness(request: Request) -> JSONResponse:
 
         result["capacity"] = capacity_limits.status()
         result["mail_budget"] = mailer.budget_status()  # #1618, counts only
+        from oncofiles import write_limits
+
+        result["storage"] = write_limits.storage_status(db.path)  # sizes only
         result["refresh_token_reuse"] = refresh_reuse.status()  # #1618, counts only
         # #1021: local-model lanes (interactive first): per-lane active/waiting,
         # wait p50/p95, interactive turns per hour. In-memory counts, no DB.

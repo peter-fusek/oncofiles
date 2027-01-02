@@ -41,6 +41,7 @@ from typing import Any
 from fastmcp import Context
 
 from oncofiles import outreach as rules
+from oncofiles import write_limits
 from oncofiles.outreach import OutreachError
 from oncofiles.tools._helpers import _get_db, _is_admin_caller, _resolve_patient_id
 
@@ -144,6 +145,9 @@ async def _apply_update(
     changes = {k: v for k, v in changes.items() if _differs(current, k, v)}
     if not changes:
         return _out({"status": "unchanged", "lead": rules.lead_view(current)})
+    over = await write_limits.refusal(db, pid, "outreach_leads", adding=0)
+    if over:
+        return _out(over)
     try:
         version = await db.outreach_update_lead(
             patient_id=pid, lead_id=current["id"], expected_version=expected_version,
@@ -373,6 +377,9 @@ async def outreach_upsert_lead(
                                          "lead_updated")  # fmt: skip
             return _with_warnings(answer, warnings)
         values = rules.finish_lead(None, values)
+        over = await write_limits.refusal(db, pid, "outreach_leads")
+        if over:
+            return _out(over)
         try:
             new_id = await db.outreach_insert_lead(
                 patient_id=pid, values=values, actor=who, actor_hash=_who()
@@ -495,6 +502,9 @@ async def outreach_add_message(
     )  # fmt: skip
     if existing is not None:
         return _out({"status": "exists", "message": rules.message_view(existing)})
+    over = await write_limits.refusal(db, pid, "outreach_messages")
+    if over:
+        return _out(over)
     try:
         message_id = await db.outreach_insert_message(
             patient_id=pid, lead_id=lead["id"], values=values, actor=who, actor_hash=_who()
@@ -619,6 +629,11 @@ async def outreach_import(
         },  # fmt: skip
         "errors": errors,
     }
+    for kind, count in (("outreach_leads", len(new_leads)),
+                        ("outreach_messages", len(new_messages))):  # fmt: skip
+        over = count and await write_limits.refusal(db, pid, kind, adding=count)
+        if over:
+            return _out({"status": "refused", **over})
     if dry_run:
         return _out({"status": "dry_run", **report})
     if errors:

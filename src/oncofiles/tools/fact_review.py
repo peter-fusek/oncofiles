@@ -42,6 +42,7 @@ import time
 
 from fastmcp import Context
 
+from oncofiles import write_limits
 from oncofiles.constants import SYSTEM_NO_PATIENT
 from oncofiles.models import ActivityLogEntry
 from oncofiles.secrets_keys import caller_email_hash
@@ -132,6 +133,10 @@ async def _log(ctx, db, *, pid, tool, inputs, outputs, status, started, channel=
     review tools, added to the output summary (codes only)."""
     if channel:
         outputs = {**outputs, **channel}
+    if not pid:  # a refused patient: bounded like every call without a record
+        keep, _ = write_limits.log_row(f"review:{_review_agent()}", failed=True)
+        if not keep:
+            return
     entry = ActivityLogEntry(
         patient_id=pid or SYSTEM_NO_PATIENT,
         session_id=_session_id(ctx),
@@ -154,7 +159,15 @@ def _fact_view(row: dict | None) -> dict | None:
 
 
 async def _run(
-    ctx, tool: str, fact_id, patient_slug, action, *, human_only=False, machine_only=False
+    ctx,
+    tool: str,
+    fact_id,
+    patient_slug,
+    action,
+    *,
+    human_only=False,
+    machine_only=False,
+    texts: tuple = (),
 ) -> str:
     """Resolve the patient, run ``action(db, pid, agent)``, log the call.
 
@@ -170,7 +183,7 @@ async def _run(
     """
     started = time.monotonic()
     db = _get_db(ctx)
-    inputs = {"fact_id": fact_id}
+    inputs = {"fact_id": fact_id if isinstance(fact_id, int) else str(fact_id)[:64]}
     channel = {"actor": ACTOR_VIA_ASSISTANT, "client_kind": _client_kind()}
     try:
         pid = await _resolve_patient_id(patient_slug, ctx)
@@ -178,6 +191,12 @@ async def _run(
         await _log(ctx, db, pid="", tool=tool, inputs=inputs, outputs={}, status="denied",
                    started=started, channel=channel)  # fmt: skip
         raise
+    # before anything is read or logged here: the access log has the call already
+    over = await write_limits.refusal(
+        db, pid, "clinical_records", adding=0, texts=(fact_id, *texts)
+    )
+    if over:
+        return json.dumps(over)
     if human_only:
         from oncofiles.fact_labels import is_assistant
 
@@ -316,7 +335,14 @@ async def verify_fact(
         return await db.verify_fact(fact_id, patient_id=pid, agent_user=agent, note=note)
 
     return await _run(
-        ctx, "verify_fact", fact_id, patient_slug, action, human_only=True, machine_only=True
+        ctx,
+        "verify_fact",
+        fact_id,
+        patient_slug,
+        action,
+        human_only=True,
+        machine_only=True,
+        texts=(note,),
     )
 
 
@@ -340,7 +366,7 @@ async def unverify_fact(
     async def action(db, pid, agent):
         return await db.unverify_fact(fact_id, patient_id=pid, agent_user=agent, note=note)
 
-    return await _run(ctx, "unverify_fact", fact_id, patient_slug, action)
+    return await _run(ctx, "unverify_fact", fact_id, patient_slug, action, texts=(note,))
 
 
 async def correct_fact(
@@ -378,7 +404,10 @@ async def correct_fact(
             value_text=value_text, unit=unit, occurred_at=occurred_at,
         )  # fmt: skip
 
-    return await _run(ctx, "correct_fact", fact_id, patient_slug, action, human_only=True)
+    return await _run(
+        ctx, "correct_fact", fact_id, patient_slug, action, human_only=True,
+        texts=(reason, value_text, unit, occurred_at),
+    )  # fmt: skip
 
 
 async def confirm_lesion_link(
@@ -444,6 +473,9 @@ async def confirm_lesion_link(
             "detail": "the track would hold two lesions of one examination",
         })  # fmt: skip
     else:
+        over = await write_limits.refusal(db, pid, "lesion_link_reviews")
+        if over:
+            return json.dumps({**over, "link_id": link_id})
         try:
             review_id = await db.record_lesion_link_review(
                 patient_id=pid, link_uuid=link.link_id, earlier_key=link.earlier.key,

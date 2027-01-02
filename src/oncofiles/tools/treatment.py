@@ -6,6 +6,7 @@ import json
 
 from fastmcp import Context
 
+from oncofiles import write_limits
 from oncofiles.fact_labels import LLM_NOTE, group_llm, norm
 from oncofiles.models import TreatmentEvent, TreatmentEventQuery
 from oncofiles.tools._helpers import (
@@ -88,6 +89,11 @@ async def add_treatment_event(
         notes=notes,
         metadata=_with_actor_marks(metadata, marks),
     )
+    over = await write_limits.refusal(
+        db, pid, "treatment_events", texts=(event_type, title, notes, metadata)
+    )
+    if over:
+        return json.dumps(over)
     saved = await db.insert_treatment_event(event, patient_id=pid)
     return json.dumps(
         {
@@ -223,6 +229,8 @@ async def delete_treatment_event(
     # Cross-patient block: confirm ownership before deletion (#429).
     if not await db.check_treatment_event_ownership(event_id, pid):
         return json.dumps({"error": "not_found"})
+    if over := write_limits.too_long(deleted_by):
+        return json.dumps(over)
     deleted = await db.delete_treatment_event(event_id, patient_id=pid, deleted_by=deleted_by)
     if not deleted:
         return json.dumps({"error": "not_found"})
@@ -252,6 +260,9 @@ async def restore_treatment_event(
     pid = await _resolve_patient_id(patient_slug, ctx)
     if not await db.check_treatment_event_ownership(event_id, pid):
         return json.dumps({"error": "not_found"})
+    over = await write_limits.refusal(db, pid, "treatment_events", adding=0, texts=(restored_by,))
+    if over:
+        return json.dumps(over)
     restored = await db.restore_treatment_event(event_id, patient_id=pid, restored_by=restored_by)
     if restored is None:
         return json.dumps({"error": "not_in_trash"})
@@ -287,6 +298,11 @@ async def update_treatment_event(
     # Cross-patient block: confirm ownership before update (#429).
     if not await db.check_treatment_event_ownership(event_id, pid):
         return json.dumps({"error": "not_found"})
+    over = await write_limits.refusal(
+        db, pid, "treatment_events", adding=0, texts=(title, notes, metadata)
+    )
+    if over:
+        return json.dumps(over)
     updated = await db.update_treatment_event(
         event_id, patient_id=pid, title=title, notes=notes, metadata=metadata
     )

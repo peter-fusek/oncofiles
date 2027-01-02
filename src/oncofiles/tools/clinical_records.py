@@ -24,6 +24,7 @@ import json
 
 from fastmcp import Context
 
+from oncofiles import write_limits
 from oncofiles.fact_labels import method_of, untrusted_actor
 from oncofiles.models import (
     ClinicalAnalysis,
@@ -135,6 +136,13 @@ async def add_clinical_record(
         verification="unverified",
         extracted_by=extracted_by,
     )
+    over = await write_limits.refusal(
+        db, pid, "clinical_records",
+        texts=(record_type, source, param, value_text, unit, status, occurred_at, metadata_json,
+               session_id, caller_identity, created_by, reason),
+    )  # fmt: skip
+    if over:
+        return json.dumps(over)
     stored = await db.insert_clinical_record(record, reason=reason)
     return json.dumps(
         {
@@ -241,6 +249,13 @@ async def add_clinical_record_note(
         caller_identity=caller_identity,
         created_by=created_by,
     )
+    over = await write_limits.refusal(
+        db, pid, "clinical_record_notes",
+        texts=(note_text, note.tags, source, session_id, mcp_conversation_ref, caller_identity,
+               created_by),
+    )  # fmt: skip
+    if over:
+        return json.dumps(over)
     stored = await db.insert_clinical_record_note(note)
     return json.dumps(
         {
@@ -432,6 +447,12 @@ async def update_clinical_record(
                 }
             )
 
+    over = await write_limits.refusal(
+        db, pid, "clinical_records", adding=0,
+        texts=(*updates.values(), source, session_id, caller_identity, changed_by, reason),
+    )  # fmt: skip
+    if over:
+        return json.dumps(over)
     after = await db.update_clinical_record(
         record_id,
         updates,
@@ -491,6 +512,8 @@ async def delete_clinical_record(
     if target.patient_id != pid:
         return json.dumps({"error": "wrong_patient", "record_id": record_id})
 
+    if over := write_limits.too_long(source, session_id, caller_identity, deleted_by, reason):
+        return json.dumps(over)
     did = await db.delete_clinical_record(
         record_id,
         patient_id=pid,
@@ -539,6 +562,12 @@ async def restore_clinical_record(
     if target.deleted_at is None:
         return json.dumps({"status": "no_change", "id": record_id, "reason": "not_deleted"})
 
+    over = await write_limits.refusal(
+        db, pid, "clinical_records", adding=0,
+        texts=(source, session_id, caller_identity, restored_by, reason),
+    )  # fmt: skip
+    if over:
+        return json.dumps(over)
     after = await db.restore_clinical_record(
         record_id,
         patient_id=pid,
