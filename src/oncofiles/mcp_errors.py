@@ -262,6 +262,7 @@ REASONS: dict[str, ErrorCode] = {
     "bad_file_name": E.INVALID_PARAMETER,  # #1456: not a plain file name
     "invalid_capture": E.INVALID_PARAMETER,  # #1456: a DTC capture file refused
     "human_approval_required": E.HUMAN_APPROVAL_REQUIRED,
+    "identity_field_locked": E.NOT_PERMITTED,  # name, birth date, patient type
     "key_scope_insufficient": E.SCOPE_INSUFFICIENT,
     "not_found": E.NOT_FOUND,
     "record_not_found": E.NOT_FOUND,
@@ -447,6 +448,12 @@ REASON_TEXTS: dict[str, ReasonText] = {
         "patient_overview, fact_catalog, fact_series, timeline, visit_brief, dashboard_feed, "
         "search_documents, document_detail, document_text. For your own records add "
         "https://oncofiles.com/mcp as a custom connector and sign in with Google.",
+        BUILDER_DOCS_URL,
+    ),
+    "identity_field_locked": ReasonText(
+        "The patient's name, date of birth and patient type cannot be changed by an assistant.",
+        "Nothing was written. Send the other fields without this one. If the stored value is "
+        "wrong, tell the person to write to the support address on the website.",
         BUILDER_DOCS_URL,
     ),
 }

@@ -120,3 +120,84 @@ async def test_allowed_update_is_stored(monkeypatch, isolated_contexts, mem_db):
     assert out["status"] == "updated"
     stored = await _stored(mem_db)
     assert stored["treatment"] == {"cycle": 3} and stored["team_note"] == "new"
+
+
+# ── identity fields: never changed by an assistant ───────────────────────
+
+IDENTITY = {"name": "Testa Gamma", "date_of_birth": "2027-04-05", "patient_type": "general"}
+
+
+@pytest.fixture
+def auth_method():
+    """Sets the verified auth method of the call, as ``verify_token`` does."""
+    from oncofiles import persistent_oauth
+
+    token = persistent_oauth._verified_auth_method.set("oauth")
+    yield persistent_oauth._verified_auth_method
+    persistent_oauth._verified_auth_method.reset(token)
+
+
+@pytest.mark.parametrize("method", ["oauth", "patient_bearer", "builder_key", ""])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("name", "Testa Delta"), ("date_of_birth", "2027-06-07"), ("patient_type", "oncology")],
+)
+async def test_identity_change_writes_nothing(
+    monkeypatch, isolated_contexts, mem_db, auth_method, method, field, value
+):
+    await patient_context.save_to_db(mem_db.db, dict(IDENTITY), patient_id=PID)
+    patient_context._contexts.clear()
+    auth_method.set(method)
+
+    out = await _call(monkeypatch, mem_db, {"note": "kept out", field: value})
+    assert out == {"error": "identity_field_locked", "field": field}
+    stored = await _stored(mem_db)
+    assert {k: stored[k] for k in IDENTITY} == IDENTITY
+    assert stored.get("note", "") == ""
+
+
+@pytest.mark.parametrize("value", ["", None, {"year": 2027}])
+async def test_identity_cannot_be_cleared_or_replaced_by_another_shape(
+    monkeypatch, isolated_contexts, mem_db, auth_method, value
+):
+    await patient_context.save_to_db(mem_db.db, dict(IDENTITY), patient_id=PID)
+    patient_context._contexts.clear()
+    out = await _call(monkeypatch, mem_db, {"date_of_birth": value})
+    assert out["error"] == "identity_field_locked"
+    assert (await _stored(mem_db))["date_of_birth"] == IDENTITY["date_of_birth"]
+
+
+async def test_an_admin_signed_in_through_an_assistant_is_refused_too(
+    monkeypatch, isolated_contexts, mem_db, auth_method
+):
+    from oncofiles import persistent_oauth
+
+    await patient_context.save_to_db(mem_db.db, dict(IDENTITY), patient_id=PID)
+    patient_context._contexts.clear()
+    token = persistent_oauth._verified_caller_is_admin.set(True)
+    try:
+        out = await _call(monkeypatch, mem_db, {"name": "Testa Delta"})
+    finally:
+        persistent_oauth._verified_caller_is_admin.reset(token)
+    assert out["error"] == "identity_field_locked"
+
+
+async def test_the_same_identity_values_may_be_sent_back(
+    monkeypatch, isolated_contexts, mem_db, auth_method
+):
+    await patient_context.save_to_db(mem_db.db, dict(IDENTITY), patient_id=PID)
+    patient_context._contexts.clear()
+    out = await _call(monkeypatch, mem_db, {**IDENTITY, "note": "new"})
+    assert out["status"] == "updated"
+    assert (await _stored(mem_db))["note"] == "new"
+
+
+async def test_the_operator_can_correct_it_on_request(
+    monkeypatch, isolated_contexts, mem_db, auth_method
+):
+    await patient_context.save_to_db(mem_db.db, dict(IDENTITY), patient_id=PID)
+    patient_context._contexts.clear()
+    auth_method.set("static_bearer")
+    out = await _call(monkeypatch, mem_db, {"date_of_birth": "2027-06-07"})
+    assert out["status"] == "updated"
+    assert (await _stored(mem_db))["date_of_birth"] == "2027-06-07"

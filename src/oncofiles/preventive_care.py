@@ -457,7 +457,9 @@ async def get_preventive_care_status(
         return json.dumps(
             {
                 "error": "Patient context missing a valid date_of_birth (YYYY-MM-DD) and/or "
-                "sex (male | female). Update patient context first via update_patient_context.",
+                "sex (male | female). update_patient_context can set sex; the date of birth is "
+                "set when the patient is created, or on request by the support address on the "
+                "website.",
             }
         )
 
