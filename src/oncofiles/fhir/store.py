@@ -53,6 +53,8 @@ class PatientData:
     patient: dict
     context: dict
     observations: list[dict] = field(default_factory=list)
+    # fact id other tools show → row id, for facts without a stored ``fhir_id``
+    computed_fact_ids: dict[str, int] = field(default_factory=dict)
     documents: list[dict] = field(default_factory=list)
     facts: dict[str, list[dict]] = field(default_factory=dict)  # table → rows
     encounters: list[dict] = field(default_factory=list)
@@ -127,6 +129,18 @@ async def load_patient(db: Any, patient_id: str) -> PatientData:
         f"({', '.join('?' for _ in types)}) ORDER BY f.occurred_at, f.id",
         (patient_id, *types),
     )
+    without_id = [r for r in data.observations if not r.get("fhir_id")]
+    if without_id:
+        computed = await db.effective_fact_ids(
+            patient_id=patient_id,
+            for_lookup=True,
+            document_ids=sorted(
+                {r["source_document_id"] for r in without_id}, key=lambda d: (d is None, d or 0)
+            ),
+        )
+        data.computed_fact_ids = {
+            computed[r["id"]]: r["id"] for r in without_id if r["id"] in computed
+        }
     data.documents = await _all(
         db,
         f"SELECT {_DOC_COLUMNS} FROM documents WHERE patient_id = ? AND deleted_at IS NULL "

@@ -135,8 +135,11 @@ class PatientIndex:
         return [r for r in self.resources if r["resourceType"] == rtype]
 
     def get(self, rtype: str, rid: str) -> dict | None:
-        # TODO(#728): also resolve fact ids minted by fact_identity once it lands.
-        return self.by_key.get(f"{rtype}/{rid}")
+        found = self.by_key.get(f"{rtype}/{rid}")
+        if found is None and rtype == "Observation" and rid in self.data.computed_fact_ids:
+            own_id = derived_id("clinical_records", self.data.computed_fact_ids[rid])
+            found = self.by_key.get(f"{rtype}/{own_id}")
+        return found
 
 
 # ── matching ─────────────────────────────────────────────────────────────────

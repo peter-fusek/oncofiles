@@ -107,9 +107,9 @@ class FactVerificationMixin:
         """The active fact ``fact_ref`` of ``patient_id``, or None.
 
         ``fact_ref`` is the integer row id or the fact's ``fhir_id``.
-        TODO(#728): once stable fact ids land, rows whose ``fhir_id`` is still
-        NULL get their id computed at read time (``fact_identity.ids_for_rows``);
-        resolve those here too, not only ids stored in ``fhir_id``.
+        A row without a stored ``fhir_id`` is found by the id readers see for it
+        (computed, ``effective_fact_ids``), unless another fact of the document
+        shares its natural key: then only the row id names it for sure.
         """
         if not patient_id:
             raise ValueError("patient_id is required")
@@ -120,11 +120,25 @@ class FactVerificationMixin:
             if ref.isdigit():
                 fact_ref = int(ref)
             else:
-                return await self._vr_one(
+                stored = await self._vr_one(
                     "SELECT * FROM clinical_records WHERE fhir_id = ? AND patient_id = ? "
                     "AND deleted_at IS NULL ORDER BY version_id DESC, id DESC LIMIT 1",
                     (ref, patient_id),
                 )
+                if stored is not None:
+                    return stored
+                async with self.db.execute(
+                    "SELECT DISTINCT source_document_id FROM clinical_records "
+                    "WHERE patient_id = ? AND deleted_at IS NULL AND fhir_id IS NULL",
+                    (patient_id,),
+                ) as cur:
+                    documents = [r[0] for r in await cur.fetchall()]
+                computed = await self.effective_fact_ids(
+                    patient_id=patient_id, document_ids=documents, for_lookup=True
+                )
+                fact_ref = next((row for row, fid in computed.items() if fid == ref), None)
+                if fact_ref is None:
+                    return None
         return await self._vr_one(
             "SELECT * FROM clinical_records WHERE id = ? AND patient_id = ? AND deleted_at IS NULL",
             (fact_ref, patient_id),

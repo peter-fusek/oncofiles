@@ -152,6 +152,16 @@ def _row_keys(
     ]
 
 
+def rows_with_own_key(patient_id: str, document_id: int | None, rows: Iterable[dict]) -> set[int]:
+    """Row ids whose natural key no other of ``rows`` (ALL active rows of the
+    document) shares. Only their computed id is safe to look a fact up by: rows
+    sharing a key are numbered by their review state, so a review of one could
+    hand its id to the other."""
+    rows = list(rows)
+    keys = _row_keys(patient_id, document_id, rows)
+    return {r["id"] for r, key in zip(rows, keys, strict=True) if keys.count(key) == 1}
+
+
 def ids_for_rows(
     patient_id: str,
     document_id: int | None,
