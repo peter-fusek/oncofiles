@@ -515,6 +515,34 @@
  </details>
  </section>
  <!--/app-only-->
+ <!-- name, date of birth and record type (the caregiver only); an assistant cannot change them -->
+ <section class="panel members-card" id="details-card" hidden aria-labelledby="details-title">
+ <details>
+ <summary><h3 id="details-title" data-sk="Údaje o pacientovi" data-en="Patient details">Údaje o pacientovi</h3><span class="set-state"></span></summary>
+ <div class="set-body">
+ <p class="section-lead" data-sk="Podľa týchto údajov kontrolujeme dokumenty. AI asistent ich meniť nemôže." data-en="We check documents against these details. An AI assistant cannot change them.">Podľa týchto údajov kontrolujeme dokumenty. AI asistent ich meniť nemôže.</p>
+ <div class="form-row">
+ <div class="field is-wide">
+ <label for="details-name" data-sk="Meno" data-en="Name">Meno</label>
+ <input type="text" id="details-name" autocomplete="off" maxlength="120">
+ </div>
+ <div class="field">
+ <label for="details-dob" data-sk="Dátum narodenia" data-en="Date of birth">Dátum narodenia</label>
+ <input type="date" id="details-dob" min="1900-01-01">
+ </div>
+ <div class="field">
+ <label for="details-type" data-sk="Typ záznamu" data-en="Record type">Typ záznamu</label>
+ <select id="details-type">
+ <option value="oncology" data-sk="onkologický" data-en="oncology">onkologický</option>
+ <option value="general" data-sk="všeobecný" data-en="general">všeobecný</option>
+ </select>
+ </div>
+ <button type="button" class="btn" id="details-save-btn" data-action="savePatientDetails" disabled data-sk="Uložiť" data-en="Save">Uložiť</button>
+ </div>
+ <p id="details-status" class="inbound-status" role="status" hidden></p>
+ </div>
+ </details>
+ </section>
  <!-- #1557: whose record this is (the caregiver only); assistants write only into a record that says it -->
  <section class="panel members-card" id="record-card" hidden aria-labelledby="record-title">
  <details>

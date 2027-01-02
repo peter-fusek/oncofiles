@@ -7230,6 +7230,77 @@ async def api_patient_subject(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True} | entry)
 
 
+@mcp.custom_route("/api/patient-details", methods=["GET"])
+async def api_patient_details(request: Request) -> JSONResponse:
+    """Name, date of birth and record type of the caller's OWN patient, for
+    the settings form (an admin's read-only view and a viewer are refused)."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    from oncofiles import patient_details
+
+    try:
+        details = await patient_details.load(db_inst, patient_id)
+    except Exception as exc:  # noqa: BLE001 - never the value in a log
+        logger.error("patient details: read failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    if details is None:
+        return _patient_not_found()
+    return JSONResponse(details, headers={"Cache-Control": "no-store"})
+
+
+@mcp.custom_route("/api/patient-details", methods=["POST"])
+async def api_patient_details_save(request: Request) -> JSONResponse:
+    """Change them: ``{patient_id, name?, date_of_birth?, patient_type?}``.
+
+    Owner only, same-origin, never over MCP (``update_patient_context``
+    answers ``identity_field_locked``). A value that is not valid refuses the
+    whole request and names the field."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    patient_id, acl_err = await _dashboard_body_patient(
+        request, db_inst, str(body.get("patient_id") or "")
+    )
+    if acl_err is not None:
+        return acl_err
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+    from oncofiles import patient_details
+    from oncofiles.secrets_keys import caller_email_hash
+
+    changes, field = patient_details.parse(body)
+    if field:
+        return JSONResponse({"error": "invalid_input", "field": field}, status_code=400)
+    caller_hash = caller_email_hash(_get_dashboard_email(request) or "") or None
+    try:
+        details = await patient_details.save(db_inst, patient_id, changes, caller_hash=caller_hash)
+    except Exception as exc:  # noqa: BLE001 - never the value in a log
+        logger.error("patient details: save failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    if details is None:
+        return _patient_not_found()
+    return JSONResponse({"ok": True} | details, headers={"Cache-Control": "no-store"})
+
+
 @mcp.custom_route("/api/patient-context", methods=["GET"])
 async def api_patient_context(request: Request) -> JSONResponse:
     """Return the clinical context (biomarkers + germline_findings + diagnosis) for a patient.

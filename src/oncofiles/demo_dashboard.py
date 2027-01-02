@@ -1595,6 +1595,13 @@ def build(
             # #1023: the demo shows the Chat section; sending only explains itself
             "chat_enabled": True,
         },
+        # the demo twin of GET /api/patient-details (the invented patient)
+        "patient_details": {
+            "name": "Jana Testová",
+            "name_en": "Jane Doe",
+            "date_of_birth": "",
+            "patient_type": "oncology",
+        },
         # #1023: the demo twin of GET /api/chat/suggestions (invented questions)
         "chat_suggestions": {"suggestions": CHAT_SUGGESTIONS},
         # #1022: the demo twins of the saved conversations (invented)

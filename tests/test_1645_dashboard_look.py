@@ -165,7 +165,7 @@ var out = Object.keys(ids).filter(function (id) { return id !== 'settings'; }).m
 process.stdout.write(JSON.stringify(out));
 """
     )
-    assert len(got) == 11
+    assert len(got) == 12
     for ident, section_open, opened, scrolled in got:
         assert section_open and opened == [ident] and scrolled == [ident], ident
 
