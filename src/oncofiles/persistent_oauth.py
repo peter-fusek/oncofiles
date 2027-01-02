@@ -11,6 +11,7 @@ it is digested before any lookup.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import contextvars
 import hashlib
@@ -43,7 +44,7 @@ from mcp.server.auth.provider import (
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import AnyHttpUrl
 
-from oncofiles import oauth_cleanup_sql, oauth_client_sql, refresh_reuse
+from oncofiles import grant_limits, oauth_cleanup_sql, oauth_client_sql, refresh_reuse
 from oncofiles.constants import NO_PATIENT_ACCESS_SENTINEL
 
 if TYPE_CHECKING:
@@ -639,6 +640,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
         )
         self._db = db
         self._bearer_token = bearer_token
+        self._exchange_lock = asyncio.Lock()
 
     def set_db(self, db: Database) -> None:
         """Set the database reference (called during lifespan after DB init)."""
@@ -1294,15 +1296,27 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
             logger.info("MCP OAuth code exchange refused: no signed-in account bound (#898)")
             raise TokenError("invalid_grant", UNBOUND_REFUSAL_MESSAGE)
 
-        result = self._issue_token_pair(client.client_id, authorization_code.scopes)
-        grant = GrantMeta(grant_uuid=new_grant_uuid(), granted_at=iso_now())
-        await self._persist_token_pair(
-            token_digest(result.access_token),
-            token_digest(result.refresh_token) if result.refresh_token else None,
-            user_email=user_email,
-            user_sub_hash=user_sub_hash if user_email else None,
-            grant=grant,
-        )
+        # One exchange at a time, so the count below includes the previous one.
+        async with self._exchange_lock:
+            limited = bool(self._db and user_email)
+            if limited and await grant_limits.too_many_new_grants(self._db, user_email):
+                logger.info("MCP OAuth code exchange refused: code=grant_daily_limit")
+                raise TokenError(
+                    "invalid_grant", "Too many new connections today. Connect again tomorrow."
+                )
+            result = self._issue_token_pair(client.client_id, authorization_code.scopes)
+            grant = GrantMeta(grant_uuid=new_grant_uuid(), granted_at=iso_now())
+            await self._persist_token_pair(
+                token_digest(result.access_token),
+                token_digest(result.refresh_token) if result.refresh_token else None,
+                user_email=user_email,
+                user_sub_hash=user_sub_hash if user_email else None,
+                grant=grant,
+            )
+            if limited:
+                await grant_limits.trim_grants(
+                    self._db, user_email, keep=grant.grant_uuid, provider=self
+                )
         _note_channel("grant_issued", client.redirect_uris)
         return result
 
