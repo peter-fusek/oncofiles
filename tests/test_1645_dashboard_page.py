@@ -45,6 +45,100 @@ def test_page_order_waiting_steps_documents_chat_visit_activity_settings():
     assert order == sorted(order)
 
 
+PAGES = ("docs", "chat", "brief", "exercise", "genetics")
+
+
+def test_every_part_of_the_page_is_a_tab_in_the_header():
+    """Nothing is below the document list any more: the chat and the brief
+    were not found there (maintainer 2027-01-02)."""
+    header = HTML[HTML.index("<header") : HTML.index("</header>")]
+    tabs = re.findall(r'id="page-tab-(\w+)" role="tab" aria-controls="([^"]+)"', header)
+    assert tuple(k for k, _ in tabs) == PAGES
+    for key, panel in tabs:
+        assert HTML.count(f'id="{panel}"') == 1, key
+        assert f'data-action="showPage|{key}"' in header
+    assert HTML.count('role="tab" aria-controls="visit-panel') == 3, "one level of tabs"
+    css = (SRC / "dashboard.css").read_text(encoding="utf-8")
+    rule = css[css.index('#page-body:not([data-page="docs"])') :][:260]
+    for ident in ("waiting-section", "onboarding-card", "docs-section", "activity-section"):
+        assert f"#{ident}" in rule
+    assert "#settings" not in rule, "the settings stay below every part"
+
+
+@needs_node
+def test_one_part_is_shown_and_a_missing_one_falls_back_to_the_documents():
+    got = _node(
+        """
+var DEMO = false, ADMIN_PAGE = false, written = 0, scrolled = [];
+function hasActivePatient() { return true; }
+function writeViewHash() { written += 1; }
+var window = { scrollY: 700, scrollTo: function (x, y) { scrolled.push(y); window.scrollY = y; } };
+function El(hidden) { this.hidden = hidden; this.a = {}; }
+El.prototype.setAttribute = function (k, v) { this.a[k] = v; };
+var ids = { 'chat-card': new El(false), 'visit-brief-card': new El(false),
+  'exercise-card': new El(true), 'genetics-card': new El(true), 'page-tabs': new El(true),
+  'page-body': new El(false), 'visit-section': new El(true) };
+['docs', 'chat', 'brief', 'exercise', 'genetics'].forEach(function (k) {
+  ids['page-tab-' + k] = new El(true);
+});
+['brief', 'exercise', 'genetics'].forEach(function (k) { ids['visit-panel-' + k] = new El(true); });
+var document = { getElementById: function (id) { return ids[id] || null; } };
+"""
+        + "var pageWanted = 'docs', pageShown = 'docs', pageScroll = {};"
+        + _var("PAGE_TABS")
+        + "".join(_fn(f) for f in ("parsePageHash", "syncPageTabs", "showPage"))
+        + """
+var out = [];
+function snap() {
+  out.push([pageShown, ids['page-body'].a['data-page'], ids['visit-section'].hidden,
+    ids['visit-panel-brief'].hidden, ids['page-tabs'].hidden, ids['page-tab-exercise'].hidden]);
+}
+syncPageTabs(); snap();
+showPage('chat'); snap();
+showPage('brief'); snap();
+showPage('docs'); snap();
+showPage('exercise'); snap();
+ids['exercise-card'].hidden = false; syncPageTabs(); snap();
+ids['chat-card'].hidden = ids['visit-brief-card'].hidden = ids['exercise-card'].hidden = true;
+syncPageTabs(); snap();
+process.stdout.write(JSON.stringify([out, scrolled, parsePageHash('#chat'),
+  parsePageHash('#settings'), parsePageHash('#constructor')]));
+"""
+    )
+    shown, scrolled, chat, settings, odd = got
+    assert shown == [
+        ["docs", "docs", True, True, False, True],
+        ["chat", "chat", True, True, False, True],
+        ["brief", "brief", False, False, False, True],
+        ["docs", "docs", True, True, False, True],
+        ["docs", "docs", True, True, False, True],  # no exercise program yet
+        ["exercise", "exercise", False, True, False, False],  # it has loaded
+        ["docs", "docs", True, True, True, True],  # one part left: no tabs
+    ]
+    assert scrolled == [0, 0, 700], "the list is found where it was left"
+    assert chat == "chat" and settings is None and odd is None
+
+
+@needs_node
+def test_a_conversation_that_no_longer_opens_says_so():
+    got = _node(
+        _fn("chatConvTitle")
+        + """
+process.stdout.write(JSON.stringify([chatConvTitle({ title: null, unreadable: true })[0],
+  chatConvTitle({ title: 'Otázka' })[0], chatConvTitle({ title: null })[0]]));
+"""
+    )
+    assert got == ["Tento rozhovor sa už nedá otvoriť", "Otázka", "Rozhovor bez názvu"]
+
+
+def test_what_leads_to_another_part_opens_its_tab():
+    assert "showPage('docs');" in _fn("showDocList") and "showPage('docs');" in _fn(
+        "openUploadPanel"
+    )
+    assert "showPage('chat');" in _fn("onboardingAsk")
+    assert "pageShown" in _fn("viewHash")
+
+
 def test_settings_are_collapsed_and_hold_the_connections():
     tag = re.search(r'<details [^>]*id="settings"[^>]*>', HTML).group(0)
     assert " open" not in tag
@@ -97,7 +191,12 @@ function renderTable() {}
 def _hash_src() -> str:
     names = ("FILTER_TEXT", "DOC_SORT_COLS", "VIEW_HASH_Q_MAX")
     fns = ("parseViewHash", "viewHash", "writeViewHash", "applyViewHash")
-    return _HASH_ENV + "".join(_var(n) for n in names) + "".join(_fn(f) for f in fns)
+    return (
+        _HASH_ENV
+        + "var pageShown = 'docs';"
+        + "".join(_var(n) for n in names)
+        + "".join(_fn(f) for f in fns)
+    )
 
 
 @needs_node

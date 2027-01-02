@@ -190,6 +190,21 @@ async def test_list_conversations_has_a_title_and_no_other_text(db):
     assert convs[1]["messages"] == 2
     assert len(convs[1]["title"]) == chat_history.TITLE_CHARS
     assert ANSWER not in json.dumps(convs)
+    assert [c["unreadable"] for c in convs] == [False, False]
+
+
+async def test_a_conversation_sealed_with_an_earlier_key_is_named_so(db, monkeypatch):
+    """After a key change an older conversation stays in the list, without a
+    title and marked; nothing is deleted."""
+    from oncofiles import chat_dashboard
+
+    old, new = _conv(), _conv()
+    await _store(db, A, old)
+    monkeypatch.setenv("CHAT_HISTORY_SECRET", "another-synthetic-secret-after-the-change")
+    await _store(db, A, new)
+    listed = (await chat_dashboard.conversations(db, A, trashed=False))["conversations"]
+    got = {c["conversation_id"]: (c["title"] is None, c["unreadable"]) for c in listed}
+    assert got == {old: (True, True), new: (False, False)}
 
 
 @pytest.mark.parametrize(

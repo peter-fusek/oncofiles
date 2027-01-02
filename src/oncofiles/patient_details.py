@@ -59,7 +59,12 @@ async def load(db, patient_id: str) -> dict | None:
     if patient is None:
         return None
     await patient_context.ensure_loaded(db.db, patient_id)
-    return view(patient, patient_context.get_context(patient_id))
+    details = view(patient, patient_context.get_context(patient_id))
+    # A patient in automatic processing has a Drive folder whose README holds
+    # its own copy of the name and birth date; the form says so. Code never
+    # edits an existing README.
+    details["drive_readme"] = bool(await db.get_curated_nightly(patient_id=patient_id))
+    return details
 
 
 async def save(db, patient_id: str, changes: dict, *, caller_hash: str | None) -> dict | None:
@@ -72,10 +77,18 @@ async def save(db, patient_id: str, changes: dict, *, caller_hash: str | None) -
     changed = {k: v for k, v in changes.items() if before[k] != v}
     if not changed:
         return before
-    updated = patient_context.update_context(changed, patient_id=patient_id)
-    await patient_context.save_to_db(db.db, updated, patient_id=patient_id)
+    # The name is two writes: the patient row first, the context (the one the
+    # form shows) last. If the second fails, the form still shows the old name,
+    # so saving again repairs both.
     if "name" in changed:
         await db.update_patient(patient_id, display_name=changed["name"])
+    updated = patient_context.update_context(changed, patient_id=patient_id)
+    try:
+        await patient_context.save_to_db(db.db, updated, patient_id=patient_id)
+    except Exception:
+        # never serve a value that was not stored: the next read asks the DB
+        patient_context._contexts.pop(patient_id, None)
+        raise
     await db.insert_activity_log(
         ActivityLogEntry(
             patient_id=patient_id,

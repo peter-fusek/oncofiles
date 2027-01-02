@@ -90,7 +90,7 @@
       sendChat: 1, setDashLang: 1, setDocFilter: 1, setDocView: 1, setGridSort: 1,
       setLifecycleMails: 1, setLlmUsageDays: 1, setLlmUsageGroup: 1, setQuarantineView: 1,
       setSchedFilter: 1, setTipsPref: 1, showDocList: 1, showExercise: 1,
-      showGdriveSetup: 1, showOnboarding: 1, showShareModal: 1, showVisitTab: 1,
+      showGdriveSetup: 1, showOnboarding: 1, showShareModal: 1, showPage: 1,
       skipToContent: 1, sourceConsentCancel: 1, sourceConsentChecked: 1,
       sourceConsentContinue: 1, speakExercise: 1, startSourceConsent: 1,
       stopCalendarSelection: 1, stopChat: 1, stopGmailLabel: 1, switchShareTab: 1,
@@ -670,7 +670,6 @@
         autoRefreshTimer = setInterval(refresh, 60000);
         return;
       }
-      if (DEMO) arrangeDemoPage();
       showPageSkeleton();
       var patientsLoaded = loadPatients().then(function() { loadGermlineBanner(); refresh(); });
       if (DEMO) return;  // static invented data: nothing to poll
@@ -1110,6 +1109,7 @@
     }
 
     function chatConvTitle(c) {
+      if (c && c.unreadable) return ['Tento rozhovor sa už nedá otvoriť', 'This conversation can no longer be opened'];
       // the stored title is the start of the first question, in its own language
       // (the demo twin carries an English *_en twin, read through loc)
       var sk = String((c && c.title) || '').replace(/\s+/g, ' ').trim();
@@ -2181,17 +2181,6 @@
       return null;
     }
 
-    /** The demo opens on an answered question, then the documents, then the
-     *  brief before a visit; what waits and the steps come after (U-003). */
-    function arrangeDemoPage() {
-      var content = document.getElementById('patient-content');
-      if (!content) return;
-      ['chat-card', 'docs-section', 'visit-section', 'waiting-section', 'onboarding-card'].forEach(function (id, i) {
-        var el = document.getElementById(id);
-        if (el) content.insertBefore(el, content.children[i] || null);
-      });
-    }
-
     var demoOpened = false;
     /** The first saved conversation of the demo is open from the start. */
     async function openDemoConversation() {
@@ -2261,6 +2250,7 @@
     }
 
     function openUploadPanel() {
+      showPage('docs');
       var panel = document.getElementById('upload-panel');
       if (panel && panel.hidden) toggleUploadPanel();
     }
@@ -6332,8 +6322,7 @@
 
     /** first_question: move to the chat and put the cursor in the question box. */
     function onboardingAsk() {
-      var card = document.getElementById('chat-card');
-      if (card && card.scrollIntoView) card.scrollIntoView({ block: 'start' });
+      showPage('chat');
       var input = document.getElementById('chat-input');
       if (input && input.focus) input.focus();
     }
@@ -6977,6 +6966,7 @@
       document.getElementById('details-dob').value = data ? data.date_of_birth : '';
       document.getElementById('details-type').value = data ? data.patient_type : 'oncology';
       document.getElementById('details-save-btn').disabled = !data;
+      document.getElementById('details-readme-note').hidden = !(data && data.drive_readme);
     }
 
     function renderDetailsCard() {
@@ -6997,7 +6987,7 @@
         var data = await apiFetch('/api/patient-details');
         if (pid !== currentPatientId) return;  // another patient was chosen meanwhile
         fillDetails({ patient_id: pid, name: loc(data, 'name') || '', date_of_birth: data.date_of_birth || '',
-          patient_type: data.patient_type });
+          patient_type: data.patient_type, drive_readme: !!data.drive_readme });
         detailsStatus('', '');
       } catch (e) {
         if (pid === currentPatientId) detailsStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
@@ -7034,7 +7024,8 @@
           } else detailsStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
           return;
         }
-        fillDetails({ patient_id: pid, name: data.name, date_of_birth: data.date_of_birth, patient_type: data.patient_type });
+        fillDetails({ patient_id: pid, name: data.name, date_of_birth: data.date_of_birth, patient_type: data.patient_type,
+          drive_readme: !!data.drive_readme });
         detailsStatus('Uložené.', 'Saved.');
         if (body.name !== undefined) await loadPatients();  // the selector shows the name
       } catch (e) {
@@ -7293,7 +7284,9 @@
       // Nothing of the previous patient lingers: the page is the skeleton again
       // until everything above the list has answered for the new one.
       showPageSkeleton();
-      visitTab = 'brief';
+      // the chat and the brief stay open for the next patient; the rest may not be there
+      if (pageWanted !== 'chat' && pageWanted !== 'brief') pageWanted = 'docs';
+      pageScroll = {};
       docsData = [];
       deepLinkDoc = null;
       docsSignature = '';
@@ -8806,20 +8799,33 @@
       if (body) body.hidden = false;
     }
 
-    /** "Before a doctor's visit": the exercise program and the DNA results are
-     *  tabs next to the brief, each only while its card has something. */
-    var VISIT_TABS = [['brief', 'visit-brief-card'], ['exercise', 'exercise-card'], ['genetics', 'genetics-card']];
-    var visitTab = 'brief';
+    // ── The parts of the page ──
+    // Documents, chat, the brief before a visit, the exercise program and the
+    // DNA results: tabs in the header, one part shown at a time, so neither the
+    // chat nor the list is below the other. A tab is there only while its card
+    // is. What waits for the person, the first steps and the event log belong
+    // to the documents; the settings stay below every part (dashboard.css).
+    var PAGE_TABS = [['docs', null], ['chat', 'chat-card'], ['brief', 'visit-brief-card'],
+      ['exercise', 'exercise-card'], ['genetics', 'genetics-card']];
+    var pageWanted = DEMO ? 'chat' : 'docs';  // the demo opens on an answered question
+    var pageShown = 'docs';
+    var pageScroll = {};  // where each part was left
 
-    function syncVisitTabs() {
-      var there = VISIT_TABS.filter(function (t) {
-        var card = document.getElementById(t[1]);
-        return card && !card.hidden;
+    function parsePageHash(hash) {
+      var key = String(hash || '').replace(/^#/, '');
+      return PAGE_TABS.some(function (t) { return t[0] === key; }) ? key : null;
+    }
+
+    /** Show the wanted part, or the documents while its card is not there. */
+    function syncPageTabs() {
+      var there = PAGE_TABS.filter(function (t) {
+        var card = t[1] && document.getElementById(t[1]);
+        return !t[1] || (card && !card.hidden);
       }).map(function (t) { return t[0]; });
-      if (there.length && there.indexOf(visitTab) === -1) visitTab = there[0];
-      VISIT_TABS.forEach(function (t) {
-        var on = t[0] === visitTab;
-        var tab = document.getElementById('visit-tab-' + t[0]);
+      pageShown = there.indexOf(pageWanted) === -1 ? 'docs' : pageWanted;
+      PAGE_TABS.forEach(function (t) {
+        var on = t[0] === pageShown;
+        var tab = document.getElementById('page-tab-' + t[0]);
         var panel = document.getElementById('visit-panel-' + t[0]);
         if (tab) {
           tab.hidden = there.indexOf(t[0]) === -1;
@@ -8828,26 +8834,36 @@
         }
         if (panel) panel.hidden = !on;
       });
-      var bar = document.getElementById('visit-tabs');
-      if (bar) bar.hidden = there.length < 2;
+      var bar = document.getElementById('page-tabs');
+      if (bar) bar.hidden = ADMIN_PAGE || there.length < 2 || !hasActivePatient();
+      var body = document.getElementById('page-body');
+      if (body) body.setAttribute('data-page', pageShown);
       var section = document.getElementById('visit-section');
-      if (section) section.hidden = there.length === 0;
+      if (section) section.hidden = !document.getElementById('visit-panel-' + pageShown);
     }
 
-    function showVisitTab(key) {
-      visitTab = key;
-      syncVisitTabs();
+    /** A tab was chosen, or something on the page leads to another part. */
+    function showPage(key) {
+      var before = pageShown;
+      pageScroll[before] = window.scrollY || 0;
+      pageWanted = key;
+      syncPageTabs();
+      if (pageShown === before) return;
+      var tab = document.getElementById('page-tab-' + pageShown);
+      if (tab && tab.scrollIntoView) tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      window.scrollTo(0, pageScroll[pageShown] || 0);
+      writeViewHash();
     }
 
-    var visitTabBar = document.getElementById('visit-tabs');
-    if (visitTabBar) visitTabBar.addEventListener('keydown', function (e) {
+    var pageTabBar = document.getElementById('page-tabs');
+    if (pageTabBar) pageTabBar.addEventListener('keydown', function (e) {
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-      var tabs = Array.prototype.filter.call(visitTabBar.querySelectorAll('[role="tab"]'), function (t) { return !t.hidden; });
+      var tabs = Array.prototype.filter.call(pageTabBar.querySelectorAll('[role="tab"]'), function (t) { return !t.hidden; });
       var at = tabs.indexOf(document.activeElement);
       if (at === -1) return;
       e.preventDefault();
       var next = tabs[(at + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
-      showVisitTab(next.id.replace('visit-tab-', ''));
+      showPage(next.id.replace('page-tab-', ''));
       next.focus();
     });
 
@@ -10324,6 +10340,8 @@
       if (content) content.hidden = true;
       var empty = document.getElementById('no-patient');
       if (empty) empty.hidden = !patientsListOk;
+      pageWanted = 'docs';
+      syncPageTabs();
       syncAccountNote();
       document.querySelectorAll('header .connect-btn').forEach(function (b) { b.hidden = true; });
       if (!patientsListOk) showRefreshFailed();
@@ -10416,7 +10434,7 @@
       syncDrivePrompt();
       syncDriveDisconnect();
       syncVisitBrief();
-      syncVisitTabs();
+      syncPageTabs();
       revealPage();
       openPendingSettings(false);
       // Below the list. #1023: the chat's suggested questions (once per patient; no model call).
@@ -10425,7 +10443,7 @@
       await loadExerciseProgram();
       // #1459: consumer DNA test results (listed patients, owner only; hides itself otherwise).
       await loadGenetics();
-      syncVisitTabs();
+      syncPageTabs();
       // Settings and connections. #1318: data sources (owner only; hides itself otherwise).
       await loadSources();
       // #1305: Apple Health (owner only; hides itself otherwise).
@@ -10738,6 +10756,7 @@
 
     /** After a click on a tile: say what the list shows and keep the list in view (U-003). */
     function showDocList() {
+      showPage('docs');
       var n = docsData.filter(matchesFilter).length;
       var t = FILTER_TEXT[docFilter] || FILTER_TEXT.all;
       var status = document.getElementById('docs-status');
@@ -10771,6 +10790,7 @@
     }
 
     function viewHash() {
+      if (pageShown !== 'docs') return '#' + pageShown;
       var parts = [];
       var search = document.getElementById('doc-search');
       var q = search ? String(search.value || '').trim().slice(0, VIEW_HASH_Q_MAX) : '';
@@ -11674,6 +11694,8 @@
       if (ADMIN_PAGE) return;
       var anchor = parseSettingsHash(location.hash);
       if (anchor) { openSettingsAnchor(anchor); return; }
+      var part = parsePageHash(location.hash);
+      if (part) { showPage(part); return; }
       if (applyViewHash(location.hash)) showDocList();
     });
 
@@ -12184,6 +12206,7 @@
     updateDocViewControls();
     // the URL this page was opened with: a list state, or a card of the settings
     applyViewHash(location.hash);
+    pageWanted = parsePageHash(location.hash) || (parseViewHash(location.hash) ? 'docs' : pageWanted);
     settingsPending = parseSettingsHash(location.hash);
     listPending = !!(parseViewHash(location.hash) || {}).filter && !pageReloaded();
 
