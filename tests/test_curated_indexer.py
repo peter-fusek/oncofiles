@@ -58,6 +58,27 @@ def test_parse_sidecar_front_matter_and_pages():
     assert pages == ["Hemoglobin 98 g/l", "Leukocyty 9.37"]
 
 
+def test_a_text_file_declares_at_most_a_few_pages():
+    """Page markers of a text source are its own text: a note that declares
+    thousands of pages would cost the one local model a call for each."""
+    marker = "<!-- page 1 -->\n"
+    assert indexer.text_source_pages(f"{marker}prvy\n{marker}druhy") == ["prvy", "druhy"]
+    limit = indexer.MAX_TEXT_SOURCE_PAGES
+    many = "\n".join(f"<!-- page {n} -->\nriadok {n}" for n in range(1, limit + 2))
+    (one,) = indexer.text_source_pages(many)
+    assert "<!--" not in one and "riadok 1\n" in one and one.endswith(f"riadok {limit + 1}")
+    assert indexer.text_source_pages("<!-- page 1 -->\n" * (limit + 1)) == []
+
+
+def test_a_text_source_with_many_markers_is_indexed_as_one_page():
+    d, _ = _drive()
+    body = "---\ntitle: Poznamky\n---\n" + "<!-- page 1 -->\nzapis\n" * 1000
+    d.add("notes.md", d.folder[REPORT], body.encode(), modified="2026-11-03T0")
+    scan = indexer.scan(d, d.root)
+    (rec,) = [r for r in scan.records if r.filename == "notes.md"]
+    assert len(rec.pages) == 1 and rec.pages[0].count("zapis") == 1000
+
+
 def test_parse_sidecar_without_front_matter_is_one_page():
     assert indexer.parse_sidecar("just text\n") == ({}, ["just text"])
 
