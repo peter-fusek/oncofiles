@@ -240,6 +240,70 @@ async def test_an_idle_onboarding_patient_releases_the_slot(db, sched):
     assert [pid for pid, _ in turns] == [LATE]
 
 
+async def _spend_today(db, pid, pages):
+    start = datetime.combine(datetime.now(UTC).date(), time.min, tzinfo=UTC)
+    await _run_row(db, pid, pages=pages, started_at=_at(start + timedelta(seconds=1)))
+
+
+async def test_an_over_budget_first_import_passes_the_slot_on(db, sched, monkeypatch):
+    """One large first import never holds up the other new users: with its
+    daily pages spent, the next in the queue runs in the same round."""
+    pending, turns, _ = sched
+    monkeypatch.setenv("CURATED_DAILY_PAGE_BUDGET", "20")
+    await _enrol(db, BIG, _ts(1))
+    await _enrol(db, LATE, _ts(2))
+    await _enrol(db, SMALL, _ts(3))
+    for pid in (BIG, LATE, SMALL):
+        pending[pid] = _pending(40, pid[-1])
+    await _round(db, [BIG, LATE, SMALL])
+    assert [pid for pid, _ in turns] == [BIG]
+    await _spend_today(db, BIG, 21)
+    turns.clear()
+    await _round(db, [BIG, LATE, SMALL])
+    assert [pid for pid, _ in turns] == [LATE]  # one at a time, still in order
+    assert tool.onboarding_queue() == [SMALL, BIG]
+    await _spend_today(db, LATE, 21)
+    await _spend_today(db, SMALL, 21)
+    turns.clear()
+    await _round(db, [BIG, LATE, SMALL])  # everyone is over the budget: nothing runs
+    assert turns == [] and set(tool._onboarding) == {BIG, LATE, SMALL}
+
+
+async def test_a_lone_over_budget_first_import_keeps_the_slot(db, sched, monkeypatch):
+    pending, turns, _ = sched
+    monkeypatch.setenv("CURATED_DAILY_PAGE_BUDGET", "20")
+    pending[BIG] = _pending(40)
+    await _round(db, [BIG])
+    await _spend_today(db, BIG, 21)
+    await _round(db, [BIG])
+    assert len(turns) == 1 and tool._onboarding_active == BIG
+
+
+async def test_a_failing_first_import_passes_the_slot_on(db, sched):
+    pending, turns, outcome = sched
+    await _enrol(db, BIG, _ts(1))
+    await _enrol(db, LATE, _ts(2))
+    pending[BIG], pending[LATE] = _pending(40), _pending(40, "y")
+    outcome[BIG] = {"status": "failed", "documents": [], "actions": []}
+    await _round(db, [BIG, LATE])
+    turns.clear()
+    await _round(db, [BIG, LATE])
+    assert [pid for pid, _ in turns] == [LATE]
+    assert tool.onboarding_queue() == [BIG]
+
+
+async def test_its_own_running_job_keeps_the_slot(db, sched, monkeypatch):
+    pending, turns, _ = sched
+    await _enrol(db, BIG, _ts(1))
+    await _enrol(db, LATE, _ts(2))
+    pending[BIG], pending[LATE] = _pending(40), _pending(40, "y")
+    await _round(db, [BIG, LATE])
+    monkeypatch.setattr(tool, "run_block_reason", lambda pid: "job" if pid == BIG else None)
+    turns.clear()
+    await _round(db, [BIG, LATE])
+    assert turns == [] and tool._onboarding_active == BIG
+
+
 # ── document cap before OCR ──────────────────────────────────────────
 
 
