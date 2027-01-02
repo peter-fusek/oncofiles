@@ -139,6 +139,8 @@ DESTRUCTIVE_TOOLS: frozenset[str] = frozenset(
         "erase_patient",
         # #1618: admin, operator surface; repeats the account part of an erasure
         "erase_account_traces",
+        # admin, operator surface; rewrites how stored Google tokens are kept
+        "google_tokens_convert",
         # #1560: withdraws chat statements (soft, unconfirmed assistant rows only)
         "health_facts_retract",
     }

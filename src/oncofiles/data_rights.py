@@ -676,7 +676,7 @@ async def audit(db, *, patient_id: str, tool: str, caller_email: str | None, dat
                 patient_id=patient_id,
                 session_id="data-rights",
                 agent_id="mcp"
-                if tool in ("erase_patient", "erase_account_traces")
+                if tool in ("erase_patient", "erase_account_traces", "google_tokens_convert")
                 else "dashboard",
                 tool_name=tool,
                 input_summary=json.dumps({"caller_email_hash": _caller_hash(caller_email)}),

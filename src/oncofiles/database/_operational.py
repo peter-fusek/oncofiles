@@ -280,7 +280,10 @@ class OperationalMixin:
 
     async def upsert_oauth_token(self, token: OAuthToken) -> OAuthToken:
         """Insert or update OAuth tokens for a user/provider pair."""
+        from oncofiles import google_token_seal
+
         require_patient_id(token.patient_id)
+        at = {"patient_id": token.patient_id, "provider": token.provider}
         await self.db.execute(
             """
             INSERT INTO oauth_tokens
@@ -306,8 +309,8 @@ class OperationalMixin:
             (
                 token.patient_id,
                 token.provider,
-                token.access_token,
-                token.refresh_token,
+                google_token_seal.for_store(token.access_token, column="access_token", **at),
+                google_token_seal.for_store(token.refresh_token, column="refresh_token", **at),
                 token.token_expiry.isoformat() if token.token_expiry else None,
                 token.gdrive_folder_id,
                 token.gdrive_folder_name,
@@ -393,6 +396,7 @@ class OperationalMixin:
         holds the same refresh token. NULL or another version = unknown =
         shared. Returns ``[{"refresh_token", "revocable"}]``; never logged.
         """
+        from oncofiles import google_token_seal
         from oncofiles.google_link import GOOGLE_ACCOUNT_HASH_VERSION
 
         patient_id = require_patient_id(patient_id)
@@ -400,20 +404,27 @@ class OperationalMixin:
         def known(h, v) -> str | None:
             return h if (isinstance(h, str) and h and v == GOOGLE_ACCOUNT_HASH_VERSION) else None
 
+        def grant(r) -> tuple[str, str | None]:
+            token = google_token_seal.unseal(
+                r[0], patient_id=r[3], provider=r[4], column="refresh_token"
+            )
+            # a token we cannot open may be the same one: its account is unknown
+            return (token, known(r[1], r[2])) if token is not None else ("", None)
+
         async with self.db.execute(
-            "SELECT refresh_token, google_account_hash, google_account_hash_v "
-            "FROM oauth_tokens WHERE patient_id = ?",
+            "SELECT refresh_token, google_account_hash, google_account_hash_v, "
+            "patient_id, provider FROM oauth_tokens WHERE patient_id = ?",
             (patient_id,),
         ) as cursor:
-            own = [(r[0] or "", known(r[1], r[2])) for r in await cursor.fetchall()]
+            own = [grant(r) for r in await cursor.fetchall()]
         if not own:
             return []
         async with self.db.execute(
-            "SELECT refresh_token, google_account_hash, google_account_hash_v "
-            "FROM oauth_tokens WHERE patient_id != ?",
+            "SELECT refresh_token, google_account_hash, google_account_hash_v, "
+            "patient_id, provider FROM oauth_tokens WHERE patient_id != ?",
             (patient_id,),
         ) as cursor:
-            others = [(r[0] or "", known(r[1], r[2])) for r in await cursor.fetchall()]
+            others = [grant(r) for r in await cursor.fetchall()]
         other_accounts = {h for _, h in others}
         other_tokens = {tok for tok, _ in others}
         return [
@@ -467,12 +478,16 @@ class OperationalMixin:
         refresh never changes ``owner_email``, the refresh token, the folder or
         the scopes.
         """
+        from oncofiles import google_token_seal
+
         await self.db.execute(
             "UPDATE oauth_tokens SET access_token = ?, token_expiry = ?, "
             "updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') "
             "WHERE patient_id = ? AND provider = ?",
             (
-                access_token,
+                google_token_seal.for_store(
+                    access_token, patient_id=patient_id, provider=provider, column="access_token"
+                ),
                 token_expiry.isoformat() if token_expiry else None,
                 patient_id,
                 provider,
