@@ -1,6 +1,6 @@
 # Zdravomat pre AI agentov a vývojárov
 
-Aktualizované 2026-12-22
+Aktualizované 2027-01-02
 
 Zdravomat (po anglicky Oncofiles) drží zdravotné záznamy vás a vašej rodiny: dokumenty vo vašom Google Drive a hodnoty z nich, každú s dokumentom a stranou, z ktorej je. Ak si nad nimi chcete postaviť vlastný nástroj, napríklad prehľad v Claude alebo skript, pripájate sa cez MCP server. Táto stránka opisuje len to, čo funguje dnes.
 
@@ -64,7 +64,7 @@ Zdravomat nájdete v adresári konektorov Claude ako komunitný konektor (pod me
 - **Claude.ai:** OAuth. Pridajte vlastný konektor s adresou vyššie a prihláste sa Google účtom, ktorý je opatrovateľom pacienta. Stránka so súhlasom ukáže, ktorá aplikácia žiada o prístup, kam vás vráti a pod akým účtom ste prihlásení. Prijímajú sa len známe návratové adresy (claude.ai, claude.com, chatgpt.com, chat.openai.com).
 - **ChatGPT:** pripravujeme; keď bude fungovať, oznámime to v Novinkách.
 - **Claude Code a iné aplikácie na vašom počítači:** OAuth s návratom na lokálnu adresu vo vašom počítači. Príkaz: `claude mcp add --transport http zdravomat https://zdravomat.sk/mcp`, potom v Claude Code `/mcp` a prihlásenie v prehliadači.
-- **Klienty bez OAuth:** prístupový token pacienta. Vytvoríte ho po [prihlásení](https://oncofiles.com/dashboard?lang=sk) v okne „Pripojiť AI“ a posielate ako `Authorization: Bearer <token>`. Jeden token platí pre jedného pacienta. Narábajte s ním ako s heslom; ak unikne, napíšte nám a zrušíme ho.
+- **Klienty bez OAuth:** kľúč aplikácie. Vytvoríte ho po [prihlásení](https://oncofiles.com/dashboard?lang=sk) v nastaveniach, v časti „Aplikácie a kľúče“, a posielate ako `Authorization: Bearer <kľúč>`. Platí pre jedného pacienta, len na čítanie a najviac 90 dní. Narábajte s ním ako s heslom; ak unikne, hneď ho tam zrušte.
 
 Čo si asistent prečíta, ide k jeho poskytovateľovi (napríklad Anthropic alebo OpenAI) pod vaším účtom u neho. Keď zdieľate niečo, čo ste postavili, zdieľajte kód, nikdy nie výsledky do neho vložené.
 
@@ -90,8 +90,8 @@ Tieto úkony menia, kto sa dostane k záznamom, alebo ich mažú. Žiadny nástr
 
 | Úkon | Kto ho urobí |
 | --- | --- |
-| Vytvoriť prístupový token pre klienta bez prihlásenia | človek, prihlásený, v prehľade |
-| Zrušiť prístupový token | správca služby, na žiadosť človeka |
+| Vytvoriť kľúč aplikácie pre klienta bez prihlásenia | človek, prihlásený, v prehľade |
+| Zrušiť kľúč aplikácie | človek, prihlásený, v prehľade |
 | Vytvoriť alebo zrušiť kľúč na import zo zariadenia | človek, prihlásený, v prehľade |
 | Pripojiť priečinok na Google Drive | človek, prihlásený, v prehľade |
 | Odpojiť Google Drive | človek, prihlásený, v prehľade |

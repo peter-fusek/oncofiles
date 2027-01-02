@@ -21,8 +21,8 @@ async def get_patient_context(ctx: Context, patient_slug: str | None = None) -> 
 
     Scoping (#493 + #497/#498): admin callers see every patient; non-admin
     OAuth callers see only patients whose `caregiver_email` matches the
-    caller's Google email; patient-bearer (`onco_*`) callers see only the
-    single patient their token is bound to. Unauthorized slug lookups return
+    caller's Google email; app-key callers see only the
+    single patient their key is bound to. Unauthorized slug lookups return
     the same empty-plus-guidance shape as `list_patients` — never PHI
     (name, DOB, surgeries, etc.).
 
@@ -260,7 +260,7 @@ async def list_patients(ctx: Context) -> str:
 
     Scoping (#487 / #483 / #590): never more than the caller's own access.
     OAuth callers (admin or not) see only patients whose `caregiver_email`
-    matches their Google email; patient-bearer (`onco_*`) and stdio callers
+    matches their Google email; app-key and stdio callers
     see only their bound patient; the static operator bearer keeps the full
     list for server-to-server use. See `_accessible_patients`. Your OWN
     records also carry `record_ref` + `record_label` (what the health_facts
@@ -420,7 +420,7 @@ async def whoami(ctx: Context) -> str:
 
     Returns:
         auth_method: "oauth" (Claude.ai / ChatGPT connector), "static_bearer"
-            (operator token), "patient_bearer" (onco_* patient token),
+            (operator token), "builder_key" (app key),
             "stdio" (local process) or "none".
         email: the Google email bound to an OAuth connection, else null.
         is_admin: whether admin-only tools are available to this caller.

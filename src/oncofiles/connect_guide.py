@@ -3,8 +3,7 @@
 The dashboard's Connect AI modal (``dashboard.html`` / ``dashboard.js``, #1181)
 holds the current per-client guides. Every other surface that repeats the
 instructions uses the strings here: ``/llms.txt`` and ``/llms-sk.txt`` render
-:func:`llms_lines`, the share-link redemption (``/api/share-link/{code}``)
-renders :func:`share_instructions`. The static pages (the landing ``#connect``
+:func:`llms_lines`. The static pages (the landing ``#connect``
 section and its FAQ, the visible FAQ's JSON-LD twins, the dashboard modal and
 ``dashboard.js``) cannot import Python, so ``tests/test_1172_connect_guide.py``
 checks that each of them contains these exact strings and none of the retired
@@ -162,29 +161,3 @@ def demo_llms_lines(lang: str) -> list[str]:
         "  need sign-in (Google sign-in with a consent page, or an access token).",
         "- Curl example and details: https://oncofiles.com/docs/builders.md",
     ]
-
-
-def share_instructions(mcp_url: str, bearer_token: str) -> dict[str, object]:
-    """Per-client instructions returned with a redeemed share code."""
-    return {
-        "claude_ai": (
-            f"In Claude.ai: {CLAUDE_AI_PATH['en']} > {CLAUDE_AI_BUTTON} > paste the URL above, "
-            "leave the OAuth fields blank and sign in with Google."
-        ),
-        "chatgpt": (
-            f"In ChatGPT: {CHATGPT_PATH['en']} > turn on {CHATGPT_TOGGLE} > Create > "
-            "paste the URL above, Authentication: OAuth, sign in with Google."
-        ),
-        "claude_desktop": {
-            "mcpServers": {
-                "oncofiles": {
-                    "url": mcp_url,
-                    "headers": {"Authorization": f"Bearer {bearer_token}"},
-                }
-            }
-        },
-        "claude_code": (
-            f"claude mcp add --transport http oncofiles {mcp_url} "
-            f"--header 'Authorization: Bearer {bearer_token}'"
-        ),
-    }

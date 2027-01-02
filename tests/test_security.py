@@ -249,7 +249,6 @@ def test_rate_limits_configured():
     assert "oauth-authorize" in _RATE_LIMITS
     assert "oauth-callback" in _RATE_LIMITS
     # Existing limits still present
-    assert "share-link" in _RATE_LIMITS
     assert "patients" in _RATE_LIMITS
 
 
@@ -287,7 +286,7 @@ def test_rate_limit_blocks_after_limit_reached():
     from oncofiles.server import _RATE_LIMITS, _check_rate_limit, _rate_limits
 
     # Pick a limiter with a small cap to keep the test fast and deterministic.
-    key = "share-link"  # cap = 5
+    key = "patients"  # cap = 5
     limit = _RATE_LIMITS[key]
 
     _rate_limits.pop(key, None)
@@ -305,15 +304,15 @@ def test_rate_limit_blocks_after_limit_reached():
         _rate_limits.pop(key, None)
 
 
-def test_rate_limit_per_ip_for_share_redeem():
-    """share-redeem buckets are scoped per client IP (brute-force protection).
+def test_rate_limit_per_ip_for_sign_in():
+    """dashboard-verify buckets are scoped per client IP (brute-force protection).
     Two distinct IPs can each consume their own quota; the same IP twice gets
     counted twice."""
     from unittest.mock import MagicMock
 
     from oncofiles.server import _RATE_LIMITS, _check_rate_limit, _rate_limits
 
-    key = "share-redeem"
+    key = "dashboard-verify"
     limit = _RATE_LIMITS[key]
 
     def _req(ip: str):
@@ -346,7 +345,7 @@ def test_rate_limit_window_expiry_releases_bucket():
 
     from oncofiles.server import _RATE_LIMITS, _RATE_WINDOW, _check_rate_limit, _rate_limits
 
-    key = "share-link"
+    key = "patients"
     limit = _RATE_LIMITS[key]
 
     # Pre-seed a full bucket ENTIRELY outside the window.

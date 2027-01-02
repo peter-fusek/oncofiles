@@ -83,7 +83,7 @@ server sees is the first acceptance check.
 - **Builder keys** (built behind `BUILDER_KEYS_ENABLED`, migration 132, `builder_keys.py`): a new family `ofk_live_` / `ofk_test_` with a checksum (stored in the `patient_tokens` table,
   keyed HMAC at rest, key id, scope, expiry at most 90 days, `last_used_at`, soft revoke, creator hash), scope `read` =
   the viewer tool set (later `propose`; no key ever approves), one rate bucket per key, key id in `activity_log`. Minted
-  only in the dashboard, shown once. `onco_*` tokens are frozen as legacy: listed with Revoke, none minted.
+  only in the dashboard, shown once. The older `onco_*` tokens are retired: none is created or accepted.
 - **Dashboard "Apps and keys" panel**: connectors with Disconnect, keys created like read-only links, older tokens with
   Revoke, and a per-connection **read-only switch** the caregiver sets for an OAuth connection (e.g. a family member's
   artifact).

@@ -30,8 +30,8 @@ Who may write (``caller_records``):
   are never records of the account; an admin gets no bypass (only records
   the admin is a caregiver of);
 * stdio (the local single-user server): every active record;
-* everything else (the static operator bearer, ``onco_`` patient tokens,
-  builder keys, an unbound OAuth token, no token): ``write_not_allowed``.
+* everything else (the static operator bearer, builder keys,
+  an unbound OAuth token, no token): ``write_not_allowed``.
 
 ``patient_selection`` (the stored ``select_patient`` choice) is NEVER read
 here. An unknown and a foreign ``record_ref`` give the same answer, so the

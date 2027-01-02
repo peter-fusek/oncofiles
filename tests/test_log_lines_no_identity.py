@@ -34,13 +34,6 @@ def test_a_refused_session_never_logs_the_address(monkeypatch, caplog):
     assert all(EMAIL not in line and "karol" not in line for line in lines)
 
 
-async def test_a_new_token_logs_neither_its_label_nor_its_hash(db: Database, caplog):
-    caplog.set_level(logging.INFO)
-    await db.create_patient_token(PRIMARY_TEST_UUID, label="Karol Synthetic phone")
-    (line,) = [r.getMessage() for r in caplog.records if "Created token" in r.getMessage()]
-    assert "Karol" not in line and "hash" not in line
-
-
 def test_no_log_call_passes_a_bare_email_or_filename():
     """The three expressions this review removed; counts and hashes are fine."""
     found = []

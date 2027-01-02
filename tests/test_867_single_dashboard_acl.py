@@ -262,20 +262,6 @@ async def test_body_helper_foreign_patient_is_not_found(acl_db):
     assert pid is None and err.status_code == 404
 
 
-async def test_patient_tokens_unknown_patient_mints_nothing(acl_db):
-    create = AsyncMock()
-    with (
-        _caller(None, bearer=True),
-        patch.object(acl_db, "create_patient_token", create),
-        patch.object(server, "_check_rate_limit", return_value=None),
-    ):
-        resp = await server.api_create_patient_token(
-            _request(acl_db, body={"patient_id": "no-such-patient"}, auth="Bearer op")
-        )
-    assert resp.status_code == 404
-    create.assert_not_called()
-
-
 async def test_require_body_access_checks_auth_itself(acl_db):
     """No longer relies on `_check_dashboard_auth` having run first."""
     # A non-session Bearer that is NOT the operator token.
@@ -393,7 +379,7 @@ def _reads_patient(fn: ast.AST) -> bool:
 def test_lock_found_the_routes():
     names = {r.name for r in _custom_routes()}
     assert {"api_patient_context", "api_patient_budget", "api_doc_detail"} <= names
-    assert {"api_create_patient_token", "oauth_authorize"} <= names
+    assert {"api_sync_trigger", "oauth_authorize"} <= names
 
 
 def test_every_patient_reading_route_uses_the_single_helper():
@@ -510,8 +496,6 @@ async def test_oracle_body_helper(acl_db):
 @pytest.mark.parametrize(
     "route",
     [
-        "api_create_patient_token",
-        "api_create_share_link",
         "api_sync_trigger",
         "api_enhance_trigger",
         "api_gdrive_set_folder",

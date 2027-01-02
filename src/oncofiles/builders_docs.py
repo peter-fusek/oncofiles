@@ -47,7 +47,7 @@ from oncofiles.connect_guide import (
 from oncofiles.human_only import WHERE_TEXT, live_actions
 from oncofiles.mcp_reference import REFERENCE_URL, REPO_ROOT, user_tool_count
 
-UPDATED = "2026-12-22"
+UPDATED = "2027-01-02"
 
 # The day the curl example below was last run, as written, against the live demo.
 DEMO_TESTED = "2026-12-21"
@@ -209,7 +209,7 @@ Zdravomat nájdete v adresári konektorov Claude ako komunitný konektor (pod me
 - **Claude.ai:** OAuth. Pridajte vlastný konektor s adresou vyššie a prihláste sa Google účtom, ktorý je opatrovateľom pacienta. Stránka so súhlasom ukáže, ktorá aplikácia žiada o prístup, kam vás vráti a pod akým účtom ste prihlásení. Prijímajú sa len známe návratové adresy (claude.ai, claude.com, chatgpt.com, chat.openai.com).
 - **ChatGPT:** {SOON["sk"]}; keď bude fungovať, oznámime to v Novinkách.
 - **Claude Code a iné aplikácie na vašom počítači:** OAuth s návratom na lokálnu adresu vo vašom počítači. Príkaz: `claude mcp add --transport http zdravomat https://zdravomat.sk/mcp`, potom v Claude Code `/mcp` a prihlásenie v prehliadači.
-- **Klienty bez OAuth:** prístupový token pacienta. Vytvoríte ho po [prihlásení](https://oncofiles.com/dashboard?lang=sk) v okne „Pripojiť AI“ a posielate ako `Authorization: Bearer <token>`. Jeden token platí pre jedného pacienta. Narábajte s ním ako s heslom; ak unikne, napíšte nám a zrušíme ho.
+- **Klienty bez OAuth:** kľúč aplikácie. Vytvoríte ho po [prihlásení](https://oncofiles.com/dashboard?lang=sk) v nastaveniach, v časti „Aplikácie a kľúče“, a posielate ako `Authorization: Bearer <kľúč>`. Platí pre jedného pacienta, len na čítanie a najviac 90 dní. Narábajte s ním ako s heslom; ak unikne, hneď ho tam zrušte.
 
 Čo si asistent prečíta, ide k jeho poskytovateľovi (napríklad Anthropic alebo OpenAI) pod vaším účtom u neho. Keď zdieľate niečo, čo ste postavili, zdieľajte kód, nikdy nie výsledky do neho vložené.
 
@@ -306,7 +306,7 @@ Oncofiles is listed in the Claude connector directory as a community connector: 
 - **Claude.ai:** OAuth. Add a custom connector with the address above and sign in with the Google account that is the patient's caregiver. A consent page shows which app is asking, where it sends you back and which account you are signed in with. Only known return addresses are accepted (claude.ai, claude.com, chatgpt.com, chat.openai.com).
 - **ChatGPT:** {SOON["en"]}; we will announce it in What's new when it works.
 - **Claude Code and other apps on your computer:** OAuth with a return to a local address on your computer. Command: `claude mcp add --transport http oncofiles https://oncofiles.com/mcp`, then `/mcp` in Claude Code and sign in in the browser.
-- **Clients without OAuth:** a patient access token. Create it in the [dashboard](https://oncofiles.com/dashboard) under "Connect AI" and send it as `Authorization: Bearer <token>`. One token gives access to one patient. Treat it like a password; if it leaks, write to us and we revoke it.
+- **Clients without OAuth:** an app key. Create it in the [dashboard](https://oncofiles.com/dashboard) settings, under "Apps and keys", and send it as `Authorization: Bearer <key>`. It gives read-only access to one patient for at most 90 days. Treat it like a password; if it leaks, revoke it there at once.
 
 What your assistant reads goes to its provider (for example Anthropic or OpenAI) under your account there. When you share something you built, share its code, never results pasted into it.
 

@@ -31,8 +31,9 @@ a small Python tool) read ONE patient over MCP without OAuth. Rules:
   key (``BUILDER_KEY_SECRET`` or ``HOLDING_STORE_SECRET``). While off, the
   dashboard routes are the unknown-path 404 and no key is accepted.
 
-``onco_*`` patient tokens are frozen as legacy: they keep working exactly as
-before, the panel lists them with Revoke, the panel never mints one.
+The older ``onco_*`` patient tokens (no expiry, read and write) are retired: no
+route creates one and ``verify_token`` accepts none. Their rows stay in
+``patient_tokens`` (``key_id`` NULL).
 """
 
 from __future__ import annotations
@@ -471,19 +472,6 @@ async def list_keys(db, patient_id: str) -> list[dict]:
     return out
 
 
-async def list_legacy(db, patient_id: str) -> list[dict]:
-    """The patient's ``onco_*`` tokens (id, label, created, active); never a hash."""
-    return [
-        {
-            "id": int(r["id"]),
-            "label": r["label"] or "",
-            "created_at": r["created_at"],
-            "status": "active" if r["is_active"] else "revoked",
-        }
-        for r in await db.list_legacy_patient_tokens(patient_id=patient_id)
-    ]
-
-
 async def revoke(db, *, patient, owner_email: str | None, key_id) -> dict:
     if not available():
         return _refusal("builder_keys_unavailable")
@@ -501,21 +489,3 @@ async def revoke(db, *, patient, owner_email: str | None, key_id) -> dict:
     await _audit(db, pid, "revoke", owner_email, {"key_id": key_id}, key_id)
     logger.info("builder_keys: revoked")
     return {"ok": True, "key_id": key_id}
-
-
-async def revoke_legacy(db, *, patient, owner_email: str | None, token_id) -> dict:
-    """Soft-revoke one ``onco_*`` token of this patient (``is_active = 0``)."""
-    if not available():
-        return _refusal("builder_keys_unavailable")
-    if not isinstance(token_id, int) or isinstance(token_id, bool):
-        return _refusal("not_found")
-    pid = patient.patient_id
-    result = await db.revoke_legacy_patient_token(token_id, patient_id=pid)
-    if result is None:
-        return _refusal("not_found")
-    if result is False:
-        return {"ok": True, "token_id": token_id, "already": True}
-    _count("legacy_revoked")
-    await _audit(db, pid, "revoke_legacy", owner_email, {"token_id": token_id}, None)
-    logger.info("builder_keys: legacy revoked")
-    return {"ok": True, "token_id": token_id}

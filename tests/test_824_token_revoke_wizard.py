@@ -27,7 +27,7 @@ from oncofiles.persistent_oauth import (
 )
 from oncofiles.tool_annotations import DESTRUCTIVE_TOOLS, READ_ONLY_TOOLS
 from oncofiles.tools import patient as patient_tools
-from tests.helpers import PRIMARY_TEST_UUID
+from tests.helpers import PRIMARY_TEST_UUID, insert_retired_token, retired_token_active
 
 SRC = Path(server.__file__).parent
 OTHER_UUID = "33333333-3333-4333-8333-333333333333"
@@ -63,9 +63,9 @@ async def _token_rows(db: Database) -> list[dict]:
 
 async def test_revoke_patient_tokens_is_soft_and_scoped_to_one_patient(db: Database):
     other = await _other_patient(db)
-    mine_a = await db.create_patient_token(PRIMARY_TEST_UUID, label="desktop")
-    mine_b = await db.create_patient_token(PRIMARY_TEST_UUID, label="script")
-    theirs = await db.create_patient_token(other, label="desktop")
+    mine_a = await insert_retired_token(db, PRIMARY_TEST_UUID, label="desktop")
+    mine_b = await insert_retired_token(db, PRIMARY_TEST_UUID, label="script")
+    theirs = await insert_retired_token(db, other, label="desktop")
 
     assert await db.revoke_patient_tokens(patient_id=PRIMARY_TEST_UUID) == 2
 
@@ -73,20 +73,20 @@ async def test_revoke_patient_tokens_is_soft_and_scoped_to_one_patient(db: Datab
     assert len(rows) == 3  # nothing deleted
     assert {r["patient_id"]: r["is_active"] for r in rows if r["patient_id"] == other} == {other: 1}
     assert all(r["is_active"] == 0 for r in rows if r["patient_id"] == PRIMARY_TEST_UUID)
-    assert await db.resolve_patient_from_token(mine_a) is None
-    assert await db.resolve_patient_from_token(mine_b) is None
-    assert await db.resolve_patient_from_token(theirs) == other
+    assert not await retired_token_active(db, mine_a)
+    assert not await retired_token_active(db, mine_b)
+    assert await retired_token_active(db, theirs)
     # A second run finds nothing active.
     assert await db.revoke_patient_tokens(patient_id=PRIMARY_TEST_UUID) == 0
 
 
 async def test_revoke_patient_tokens_label_narrows(db: Database):
-    keep = await db.create_patient_token(PRIMARY_TEST_UUID, label="desktop")
-    drop = await db.create_patient_token(PRIMARY_TEST_UUID, label="script")
+    keep = await insert_retired_token(db, PRIMARY_TEST_UUID, label="desktop")
+    drop = await insert_retired_token(db, PRIMARY_TEST_UUID, label="script")
 
     assert await db.revoke_patient_tokens(patient_id=PRIMARY_TEST_UUID, label="script") == 1
-    assert await db.resolve_patient_from_token(keep) == PRIMARY_TEST_UUID
-    assert await db.resolve_patient_from_token(drop) is None
+    assert await retired_token_active(db, keep)
+    assert not await retired_token_active(db, drop)
     assert await db.revoke_patient_tokens(patient_id=PRIMARY_TEST_UUID, label="no-such-label") == 0
 
 
@@ -103,9 +103,9 @@ async def test_token_helpers_require_keyword_patient_id(db: Database):
 
 async def test_list_patient_tokens_has_no_secret(db: Database):
     other = await _other_patient(db)
-    token = await db.create_patient_token(PRIMARY_TEST_UUID, label="desktop")
-    await db.create_patient_token(PRIMARY_TEST_UUID, label="script")
-    await db.create_patient_token(other, label="theirs")
+    token = await insert_retired_token(db, PRIMARY_TEST_UUID, label="desktop")
+    await insert_retired_token(db, PRIMARY_TEST_UUID, label="script")
+    await insert_retired_token(db, other, label="theirs")
     await db.revoke_patient_tokens(patient_id=PRIMARY_TEST_UUID, label="script")
 
     listed = await db.list_patient_tokens(patient_id=PRIMARY_TEST_UUID)
@@ -120,33 +120,44 @@ async def test_list_patient_tokens_has_no_secret(db: Database):
     assert [t["label"] for t in active] == ["desktop"]
 
 
-async def test_revoked_token_no_longer_authenticates(db: Database):
-    token = await db.create_patient_token(PRIMARY_TEST_UUID, label="desktop")
-    provider = PersistentOAuthProvider(db=db)
-    verified = await provider.verify_token(token)
-    assert verified is not None and verified.client_id == f"patient:{PRIMARY_TEST_UUID}"
+async def test_a_retired_patient_token_never_authenticates(db: Database):
+    """The ``onco_*`` tokens are retired (2027-01-02): an active row gives no
+    access any more and nobody has to revoke it."""
+    token = await insert_retired_token(db, PRIMARY_TEST_UUID, label="desktop")
+    assert await retired_token_active(db, token)
+    assert await PersistentOAuthProvider(db=db).verify_token(token) is None
+    assert await PersistentOAuthProvider(db=db, bearer_token="op").verify_token(token) is None
 
-    assert await db.revoke_patient_tokens(patient_id=PRIMARY_TEST_UUID, label="desktop") == 1
-    assert await provider.verify_token(token) is None
+
+def test_nothing_creates_a_patient_token_any_more():
+    paths = {getattr(r, "path", "") for r in server.mcp._additional_http_routes}
+    assert not [p for p in paths if "patient-tokens" in p or "share-link" in p], paths
+    assert "/api/builder-keys/revoke-legacy" not in paths and "/api/builder-keys" in paths
+    for gone in ("create_patient_token", "resolve_patient_from_token"):
+        assert not hasattr(Database, gone), gone
+    js = (SRC / "dashboard.js").read_text(encoding="utf-8")
+    html = (SRC / "dashboard.html").read_text(encoding="utf-8")
+    for gone in ("/api/patient-tokens", "generateConnectToken", "legacy-tokens", "share-token"):
+        assert gone not in js + html, gone
 
 
 # ── MCP tools ────────────────────────────────────────────────────────────
 
 
 async def test_token_tools_reject_non_admin(db: Database):
-    token = await db.create_patient_token(PRIMARY_TEST_UUID, label="desktop")
+    token = await insert_retired_token(db, PRIMARY_TEST_UUID, label="desktop")
     slug = await _slug(db)
     _verified_caller_is_admin.set(False)
 
     listed = json.loads(await patient_tools.list_patient_tokens(_ctx(db), slug))
     revoked = json.loads(await patient_tools.revoke_patient_tokens(_ctx(db), slug, dry_run=False))
     assert listed["error"] == "forbidden" and revoked["error"] == "forbidden"
-    assert await db.resolve_patient_from_token(token) == PRIMARY_TEST_UUID
+    assert await retired_token_active(db, token)
 
 
 @pytest.mark.usefixtures("admin_scope")
 async def test_token_tools_require_patient_slug(db: Database):
-    token = await db.create_patient_token(PRIMARY_TEST_UUID, label="desktop")
+    token = await insert_retired_token(db, PRIMARY_TEST_UUID, label="desktop")
     for slug in ("", "   ", None):
         listed = json.loads(await patient_tools.list_patient_tokens(_ctx(db), slug))
         revoked = json.loads(
@@ -154,7 +165,7 @@ async def test_token_tools_require_patient_slug(db: Database):
         )
         assert listed == {"error": "patient_slug_required"}
         assert revoked == {"error": "patient_slug_required"}
-    assert await db.resolve_patient_from_token(token) == PRIMARY_TEST_UUID
+    assert await retired_token_active(db, token)
     for fn in (patient_tools.list_patient_tokens, patient_tools.revoke_patient_tokens):
         param = inspect.signature(fn).parameters["patient_slug"]
         assert param.default is inspect.Parameter.empty  # required in the tool schema
@@ -162,7 +173,7 @@ async def test_token_tools_require_patient_slug(db: Database):
 
 @pytest.mark.usefixtures("admin_scope")
 async def test_list_patient_tokens_tool_output_has_no_secret(db: Database):
-    token = await db.create_patient_token(PRIMARY_TEST_UUID, label="desktop")
+    token = await insert_retired_token(db, PRIMARY_TEST_UUID, label="desktop")
     raw = await patient_tools.list_patient_tokens(_ctx(db), await _slug(db))
     out = json.loads(raw)
     assert out["total"] == 1 and out["active"] == 1
@@ -172,10 +183,10 @@ async def test_list_patient_tokens_tool_output_has_no_secret(db: Database):
 
 @pytest.mark.usefixtures("admin_scope")
 async def test_revoke_tool_dry_run_is_default_and_writes_nothing(db: Database):
-    token = await db.create_patient_token(PRIMARY_TEST_UUID, label="desktop")
+    token = await insert_retired_token(db, PRIMARY_TEST_UUID, label="desktop")
     out = json.loads(await patient_tools.revoke_patient_tokens(_ctx(db), await _slug(db)))
     assert out["dry_run"] is True and out["would_revoke"] == 1 and "revoked" not in out
-    assert await db.resolve_patient_from_token(token) == PRIMARY_TEST_UUID
+    assert await retired_token_active(db, token)
     async with db.db.execute(
         "SELECT COUNT(*) FROM activity_log WHERE tool_name = 'revoke_patient_tokens'"
     ) as cur:
@@ -185,9 +196,9 @@ async def test_revoke_tool_dry_run_is_default_and_writes_nothing(db: Database):
 @pytest.mark.usefixtures("admin_scope")
 async def test_revoke_tool_real_run_revokes_and_audits_once(db: Database):
     other = await _other_patient(db)
-    keep = await db.create_patient_token(PRIMARY_TEST_UUID, label="desktop")
-    drop = await db.create_patient_token(PRIMARY_TEST_UUID, label="script")
-    theirs = await db.create_patient_token(other, label="script")
+    keep = await insert_retired_token(db, PRIMARY_TEST_UUID, label="desktop")
+    drop = await insert_retired_token(db, PRIMARY_TEST_UUID, label="script")
+    theirs = await insert_retired_token(db, other, label="script")
     slug = await _slug(db)
     email_tok = _verified_caller_email.set("admin.824@example.com")
     try:
@@ -198,9 +209,9 @@ async def test_revoke_tool_real_run_revokes_and_audits_once(db: Database):
         _verified_caller_email.reset(email_tok)
     out = json.loads(raw)
     assert out["revoked"] == 1 and out["label"] == "script" and out["dry_run"] is False
-    assert await db.resolve_patient_from_token(drop) is None
-    assert await db.resolve_patient_from_token(keep) == PRIMARY_TEST_UUID
-    assert await db.resolve_patient_from_token(theirs) == other
+    assert not await retired_token_active(db, drop)
+    assert await retired_token_active(db, keep)
+    assert await retired_token_active(db, theirs)
 
     async with db.db.execute(
         "SELECT patient_id, input_summary, output_summary FROM activity_log "
@@ -391,32 +402,6 @@ async def test_create_patient_mints_no_token(db: Database):
     assert status == 201
     assert "bearer_token" not in data and "onco_" not in json.dumps(data)
     assert await _token_rows(db) == []
-    assert "create_patient_token" not in inspect.getsource(server.api_create_patient)
-
-
-@pytest.mark.usefixtures("open_api")
-async def test_token_is_minted_only_on_request_and_share_link_needs_none(db, monkeypatch):
-    _, data = await _create(db)
-    pid = data["patient"]["patient_id"]
-
-    async def _allow(request, db_inst, patient_id):
-        return None
-
-    monkeypatch.setattr(server, "_require_body_patient_access", _allow)
-
-    # A share code works for a patient that never had a token.
-    resp = await server.api_create_share_link(_request(db, {"patient_id": pid}))
-    assert resp.status_code == 200 and json.loads(resp.body)["code"]
-    server._share_codes.clear()
-    assert [r["label"] for r in await _token_rows(db)] == ["share-link"]
-
-    # The wizard's "Generate token" call.
-    resp = await server.api_create_patient_token(
-        _request(db, {"patient_id": pid, "label": "wizard"})
-    )
-    assert resp.status_code == 201
-    token = json.loads(resp.body)["bearer_token"]
-    assert await db.resolve_patient_from_token(token) == pid
 
 
 # ── Dashboard assets (static) ────────────────────────────────────────────
@@ -480,17 +465,13 @@ def test_add_patient_is_the_last_option_of_the_selector_for_everyone():
     assert "add-patient-btn" not in _html()
 
 
-def test_wizard_has_no_token_and_the_dialog_mints_one_only_on_a_click():
+def test_wizard_has_no_token():
     """#1645 U-006: the wizard offers no token at all."""
     html, js = _html(), _js()
     wizard = html[html.index('id="wizard-overlay"') : html.index('id="share-overlay"')]
     for gone in ("oken", "ChatGPT", "mcpServers", "patient-tokens", "claude mcp"):
         assert gone not in wizard, gone
     assert "wizardGenerateToken" not in js and "wizardBearerToken" not in js
-    # Only an explicit click in the Connect AI dialog reaches the endpoint.
-    assert js.count("'/api/patient-tokens'") == 1
-    assert "'/api/patient-tokens'" in _js_function("generateConnectToken")
-    assert "generateConnectToken()" not in js.replace("function generateConnectToken()", "")
 
 
 def test_wizard_shows_the_patient_id_only_to_an_admin():
@@ -533,41 +514,3 @@ async def test_create_patient_reports_context_not_saved(db: Database, monkeypatc
     status, data = await _create(db, patient_type="general", date_of_birth=FAKE_DOB)
     assert status == 201 and data["context_saved"] is False
     assert await db.get_patient_by_slug("wizard-824") is not None
-
-
-@pytest.mark.usefixtures("open_api")
-@pytest.mark.parametrize("endpoint", ["api_create_share_link", "api_create_patient_token"])
-async def test_slug_in_body_yields_token_bound_to_uuid(db: Database, monkeypatch, endpoint):
-    _, data = await _create(db)
-    pid = data["patient"]["patient_id"]
-    seen: list[str] = []
-
-    async def _allow(request, db_inst, patient_id):
-        seen.append(patient_id)
-        return None
-
-    monkeypatch.setattr(server, "_require_body_patient_access", _allow)
-    resp = await getattr(server, endpoint)(_request(db, {"patient_id": "wizard-824"}))
-    out = json.loads(resp.body)
-    if endpoint == "api_create_share_link":
-        assert resp.status_code == 200
-        token = server._share_codes[out["code"]]["bearer_token"]
-        server._share_codes.clear()
-    else:
-        assert resp.status_code == 201 and out["patient_id"] == pid
-        token = out["bearer_token"]
-    assert seen == [pid]  # the ACL gate sees the UUID, not the slug
-    assert [r["patient_id"] for r in await _token_rows(db)] == [pid]
-    assert await db.resolve_patient_from_token(token) == pid
-
-
-@pytest.mark.usefixtures("open_api")
-@pytest.mark.parametrize("endpoint", ["api_create_share_link", "api_create_patient_token"])
-async def test_unknown_patient_in_body_mints_nothing(db: Database, monkeypatch, endpoint):
-    async def _allow(request, db_inst, patient_id):
-        return None
-
-    monkeypatch.setattr(server, "_require_body_patient_access", _allow)
-    resp = await getattr(server, endpoint)(_request(db, {"patient_id": "no-such-patient"}))
-    assert resp.status_code == 404
-    assert await _token_rows(db) == []

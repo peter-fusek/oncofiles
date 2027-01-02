@@ -88,30 +88,6 @@ async def test_zero_documents_for_new_patient(db):
     assert count == 0
 
 
-# ── Token round-trip ─────────────────────────────────────────────────
-
-
-@pytest.mark.asyncio
-async def test_create_and_verify_patient_token(db):
-    """create_patient_token generates a token that can be resolved back."""
-    patient = Patient(patient_id="token-test", display_name="Token Test")
-    created = await db.insert_patient(patient)
-    pid = created.patient_id  # UUID
-    token = await db.create_patient_token(pid, label="test")
-    assert token.startswith("onco_")
-
-    # Verify the token resolves to the patient
-    resolved = await db.resolve_patient_from_token(token)
-    assert resolved == pid
-
-
-@pytest.mark.asyncio
-async def test_invalid_token_not_resolved(db):
-    """Invalid token returns None from resolve."""
-    result = await db.resolve_patient_from_token("onco_invalid_token_xyz")
-    assert result is None
-
-
 # ── Open signup ──────────────────────────────────────────────────────
 
 
@@ -182,36 +158,6 @@ def test_get_patient_id_soft_mode():
     with patch("oncofiles.patient_middleware._current_patient_id") as mock_cv:
         mock_cv.get.return_value = ""
         assert _get_patient_id(required=False) == ""
-
-
-# ── Token recovery endpoint existence ────────────────────────────────
-
-
-def test_patient_tokens_endpoint_exists():
-    """POST /api/patient-tokens endpoint is registered."""
-    import inspect
-
-    from oncofiles.server import api_create_patient_token
-
-    assert callable(api_create_patient_token)
-    source = inspect.getsource(api_create_patient_token)
-    assert "create_patient_token" in source
-    assert "bearer_token" in source
-
-
-def test_token_can_be_generated_in_dashboard():
-    """A token for desktop tools can be minted from the dashboard at any time:
-    the Connect-AI dialog's "Generate a token" button (the separate header
-    button `regenerateToken` went with the MCP bar in the Nov 2026 redesign)."""
-    from pathlib import Path
-
-    base = Path(__file__).parent.parent / "src" / "oncofiles"
-    html = (base / "dashboard.html").read_text()
-    js = (base / "dashboard.js").read_text()
-    assert 'id="share-gen-btn" data-action="generateConnectToken"' in html
-    assert "async function generateConnectToken()" in js
-    assert "fetch('/api/patient-tokens'" in js
-    assert "regenerateToken" not in html + js
 
 
 # ── Document limit enforcement (#350) ────────────────────────────────

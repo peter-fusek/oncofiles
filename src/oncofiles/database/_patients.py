@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import hashlib
 import logging
-import secrets
 from datetime import UTC, datetime
 from typing import Any
 
@@ -38,11 +36,6 @@ def _row_to_patient(row: Any) -> Patient:
         created_at=_dt(row["created_at"]),
         updated_at=_dt(row["updated_at"]),
     )
-
-
-def _hash_token(token: str) -> str:
-    """SHA-256 hash of a bearer token. Never store tokens in plaintext."""
-    return hashlib.sha256(token.encode()).hexdigest()
 
 
 class PatientsMixin:
@@ -384,49 +377,6 @@ class PatientsMixin:
         return await self.get_patient(patient_id)
 
     # ── Token management ─────────────────────────────────────────────────
-
-    async def resolve_patient_from_token(self, token: str) -> str | None:
-        """Resolve a bearer token to a patient_id via SHA-256 hash lookup.
-
-        Returns patient_id if found and active, None otherwise.
-        """
-        token_hash = _hash_token(token)
-        async with self.db.execute(
-            """SELECT pt.patient_id FROM patient_tokens pt
-               JOIN patients p ON p.patient_id = pt.patient_id
-               WHERE pt.token_hash = ? AND pt.key_id IS NULL
-                 AND pt.is_active = 1 AND p.is_active = 1""",
-            (token_hash,),
-        ) as cursor:
-            row = await cursor.fetchone()
-            return row["patient_id"] if row else None
-
-    async def create_patient_token(self, patient_id: str, label: str = "") -> str:
-        """Generate a new bearer token for a patient.
-
-        Returns the plaintext token (shown once to the caller).
-        Only the SHA-256 hash is stored in the database.
-        """
-        token = f"onco_{secrets.token_urlsafe(32)}"
-        token_hash = _hash_token(token)
-        async with self.db.execute(
-            """INSERT INTO patient_tokens (patient_id, token_hash, label)
-               VALUES (?, ?, ?)""",
-            (patient_id, token_hash, label),
-        ):
-            await self.db.commit()
-        logger.info("Created token for patient %s", patient_id)
-        return token
-
-    async def revoke_patient_token(self, token: str) -> bool:
-        """Revoke a token by marking it inactive. Returns True if found."""
-        token_hash = _hash_token(token)
-        async with self.db.execute(
-            "UPDATE patient_tokens SET is_active = 0 WHERE token_hash = ?",
-            (token_hash,),
-        ) as cursor:
-            await self.db.commit()
-            return cursor.rowcount > 0
 
     async def revoke_patient_tokens(self, *, patient_id: str, label: str | None = None) -> int:
         """Soft-revoke the active tokens of ONE patient (#824); no plaintext needed.
