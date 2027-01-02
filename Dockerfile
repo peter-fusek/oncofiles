@@ -18,7 +18,7 @@
 # The digest is the multi-arch index of python:3.12-slim-trixie.
 
 # ── build stage: compile the locked environment ──────────────────────────
-FROM python:3.12-slim-trixie@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS build
+FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS build
 
 # No compiler toolchain on purpose. Every locked package has a linux/aarch64
 # cp312 / abi3 or pure-Python wheel except dkimpy, which publishes only an
@@ -50,7 +50,7 @@ COPY src ./src
 RUN uv sync --locked
 
 # ── runtime stage ─────────────────────────────────────────────────────────
-FROM python:3.12-slim-trixie@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
+FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 
 # Links the GHCR package to the repository.
 LABEL org.opencontainers.image.source="https://github.com/peter-fusek/oncofiles" \
